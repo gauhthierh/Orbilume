@@ -4,7 +4,7 @@ Une application de bureau en français pour piloter YQuest, 7Speaking et Projet 
 
 ## Installer l’application
 
-Les installateurs incluent Electron et Node.js. Les utilisateurs ayant accès au dépôt privé peuvent télécharger les versions publiées depuis les [Releases d’Orbilume](https://github.com/gauhthierh/Orbilume/releases). Le raccourci Windows s’appelle **Orbilume** et ouvre `Orbilume.exe`. Le dossier de données conserve son nom historique `Comet Studio` afin de retrouver les réglages et rapports des installations existantes.
+Les installateurs incluent Electron et Node.js. Vous pouvez télécharger les versions publiées depuis les [Releases d’Orbilume](https://github.com/gauhthierh/Orbilume/releases). Le raccourci Windows s’appelle **Orbilume** et ouvre `Orbilume.exe`. Le dossier de données conserve son nom historique `Comet Studio` afin de retrouver les réglages et rapports des installations existantes.
 
 | Système | Fichier à prendre | Installation |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Les installateurs incluent Electron et Node.js. Les utilisateurs ayant accès au
 
 ### Première installation sous Windows
 
-1. Double-cliquez sur `Orbilume-Setup-0.9.3-x64.exe` et choisissez le dossier d’installation. L’installateur crée le raccourci **Orbilume**. Electron, Node.js et les bibliothèques nécessaires au fonctionnement d’Orbilume sont déjà inclus.
+1. Double-cliquez sur `Orbilume-Setup-0.9.4-x64.exe` et choisissez le dossier d’installation. L’installateur crée le raccourci **Orbilume**. Electron, Node.js et les bibliothèques nécessaires au fonctionnement d’Orbilume sont déjà inclus.
 2. Si Comet est absent des dossiers d’installation habituels, l’installateur lance automatiquement son téléchargement et son installation via WinGet. Cette étape demande une connexion Internet. Suivez les éventuelles demandes du programme d’installation de Perplexity. Si WinGet est indisponible ou échoue, l’installateur propose d’ouvrir la [page officielle de Comet](https://www.perplexity.ai/comet). La démonstration reste accessible après l’installation d’Orbilume.
 3. Lancez **Orbilume**, ouvrez **Intégrations** et essayez **Terrain d’essai**. Pour une session réelle, choisissez votre intégration et connectez le compte correspondant dans Comet. Les vérifications supplémentaires du site, comme un CAPTCHA ou une double authentification, se terminent dans le navigateur.
 
@@ -26,7 +26,7 @@ Sous Windows, Orbilume vérifie le canal au démarrage puis toutes les cinq minu
 
 - Pour installer localement, prenez le `.exe` dans **Release-Windows**. Les deux autres fichiers du dossier, `latest.yml` et la `.blockmap`, servent au canal de mise à jour.
 - Pour publier, travaillez à la racine du checkout GitHub, où se trouvent `package.json` et `.github`. Poussez la version sur `main` pour déclencher les vérifications et la construction. Téléversez les fichiers de **Release-Windows** dans la release GitHub correspondante, ou activez la publication automatique du workflow. Les fichiers de **Release-Windows** appartiennent aux **Releases** GitHub.
-- Chaque PC qui se met à jour depuis le dépôt privé a besoin d’un jeton de lecture GitHub configuré localement. Le [guide de publication](docs/PUBLICATION.md) décrit sa configuration, le premier push et les vérifications.
+- Le canal public fonctionne sans compte ni jeton GitHub. Si votre installation était configurée pour le dépôt privé, installez une fois la version 0.9.4 manuellement pour passer au canal public.
 
 ## Lancer depuis les sources
 
@@ -180,6 +180,6 @@ Le workflow GitHub Actions valide les pushes sur `main` et les demandes de fusio
 
 Les versions distribuées doivent être testées sur les systèmes correspondants. Voir [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) et [docs/ADAPTERS.md](docs/ADAPTERS.md).
 
-### Mises à jour du dépôt privé
+### Mises à jour depuis GitHub
 
-L’installateur Windows utilise les versions publiées dans **GitHub Releases**. Le [guide de publication](docs/PUBLICATION.md) décrit le build Windows, la publication après un push sur `main` et le jeton de lecture à configurer sur le PC.
+L’installateur Windows utilise les versions publiées dans **GitHub Releases**. Le [guide de publication](docs/PUBLICATION.md) décrit le build Windows, la publication après un push sur `main` et le contrôle du canal public.

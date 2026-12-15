@@ -1,6 +1,6 @@
 {
   "name": "comet-studio",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "private": true,
   "main": "app/main.cjs",
   "scripts": {
@@ -41,7 +41,7 @@
       "provider": "github",
       "owner": "gauhthierh",
       "repo": "Orbilume",
-      "private": true
+      "private": false
     },
     "artifactName": "Comet-Studio-${version}-${os}-${arch}.${ext}",
     "directories": {
