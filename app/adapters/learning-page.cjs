@@ -119,6 +119,17 @@ function readLearningPage({ provider, quiz = null, diagnostics = false }) {
   if (/^\/redirection\/?$/.test(route) && /connexion perdue/i.test(body)) {
     return result('blocked', 'session-expired', { message: 'Voltaire a fermé la session. Rouvrez l’entraînement depuis le portail Projet Voltaire.' });
   }
+  if (/^\/evaluation(?:\/|$)/.test(route)) {
+    const message = button(/^oui$/i)
+      ? 'Cette évaluation attend votre confirmation dans Comet. Le chronomètre démarre après « Oui ».'
+      : 'Ce format d’évaluation demande une intervention dans Comet.';
+    return result('unsupported', 'initial-assessment', { message });
+  }
+  if (/souhaitez-vous commencer le test blanc/i.test(body) && button(/^oui$/i)) {
+    return result('unsupported', 'mock-test-confirmation', {
+      message: 'Le test blanc attend votre confirmation dans Comet. Le chronomètre démarre après « Oui ».'
+    });
+  }
   if(route==='/niveaux'){
     const starts=items(buttons).filter(x=>/^(commencer|continuer|reprendre)$/i.test((x.el.innerText||'').trim())&&!x.el.matches(':disabled,[aria-disabled="true"]'));
     if(starts.length!==1)return result('waiting','level-menu',{

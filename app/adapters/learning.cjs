@@ -371,7 +371,7 @@ async function run(provider,options={}) {
       return report;
     }
     const route=new URL(page.url()).pathname;
-    const active=provider==='seven'?/^\/(?:document|quiz\/news)\/\d+/.test(route):/\/(?:exercice|entrainement)(?:\/|$)/.test(route);
+    const active=provider==='seven'?/^\/(?:document|quiz\/news)\/\d+/.test(route):/\/(?:exercice|entrainement|evaluation)(?:\/|$)/.test(route);
     if(options.chooseCourse||!active){
       if(active&&options.chooseCourse){
         const catalog=provider==='seven'?site.home:new URL('/selection-module',page.url()).href;

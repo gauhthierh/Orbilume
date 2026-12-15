@@ -216,6 +216,24 @@ test('Voltaire reports assessment, revision and enrollment states from the modul
     });
     assert.equal(unselected.kind, 'paused');
     assert.equal(changed.kind, 'paused');
+    const { readLearningPage } = require('./app/adapters/learning-page.cjs');
+    for (const [route, message, reason] of [
+      ['/evaluation', 'Souhaitez-vous lancer l’évaluation maintenant ?', 'initial-assessment'],
+      ['/entrainement', 'Souhaitez-vous commencer le test blanc maintenant ?', 'mock-test-confirmation']
+    ]) {
+      await page.evaluate(({route, message}) => {
+        history.replaceState({}, '', route);
+        document.body.innerHTML = '<div><p></p><button>OUI</button></div>';
+        document.querySelector('p').textContent = message;
+        document.querySelector('button').onclick = () => window.clicked = true;
+      }, { route, message });
+      const state = await page.evaluate(readLearningPage, { provider: 'voltaire' });
+      assert.equal(state.kind, 'unsupported');
+      assert.ok(state.key.endsWith(reason));
+      assert.match(state.message, /chronomètre/);
+      assert.equal(state.actions, undefined);
+      assert.equal(await page.evaluate(() => Boolean(window.clicked)), false);
+    }
   } finally {
     await page?.close();
     await browser.close();
