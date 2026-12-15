@@ -49,6 +49,9 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
     return names?{title,name:names.at(-1),section:names.length>1?names[0]:''}:null;
   };
   const reopenLevel=dependencies.reopenLevel||(!dependencies.read&&provider==='voltaire' ? async()=>{
+    if (report.navigation?.assessment) {
+      throw new Error('Transition de l’évaluation non confirmée. Reprenez la tentative en cours dans Comet.');
+    }
     const resumeModule=currentModule();
     await checkpoint();
     const previousPage=page;

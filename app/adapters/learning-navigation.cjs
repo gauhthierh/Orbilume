@@ -4,9 +4,17 @@ const {applyLearningAction}=require('./learning-page.cjs');
 
 // Standalone page reader: semantic labels and live controls, no generated React classes.
 function readLearningNavigation(input){
-  const {provider,resumeModule}=typeof input==='string'?{provider:input}:input;
+  const {provider,resumeModule,includeRevision,includeValidation,selectedValidation}=typeof input==='string'?{provider:input}:input;
   const clean=value=>String(value||'').replace(/\s+/g,' ').trim();
   const assessment=/(?:^|[^\p{L}])(?:validation|test blanc|évaluation|certification)(?!\p{L})/iu;
+  const assessmentType = value => {
+    if (/test blanc/i.test(value)) return 'mock-test';
+    if (/évaluation initiale/i.test(value)) return 'initial-assessment';
+    if (/validation/i.test(value)) return 'validation';
+    if (/certification/i.test(value)) return 'certification';
+    return 'assessment';
+  };
+  const validationTitle = value => value.match(/validation des niveaux \d+ à \d+/i)?.[0].toLocaleLowerCase('fr');
   const completed=/(?:^|\D)100\s*%|\b(?:parcours|module|entraînement)\s+(?:terminé|achevé|complété)\b/i;
   const text=el=>(el.innerText||el.textContent||'').trim();
   const visible=el=>!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'&&
@@ -56,13 +64,18 @@ function readLearningNavigation(input){
   const startLabel=/^(?:commencer|reprendre|continuer)$/i;
   const allStarts=controls.filter(x=>startLabel.test(clean(text(x.el))));
   const starts=allStarts.filter(x=>enabled(x.el));
+  const revisionLabel = /^réviser$/i;
   if(path==='/niveaux'){
     if(starts.length===1){
       const item=starts[0];
       let card=item.el.parentElement;
       while(card&&card!==document.body&&clean(text(card))===clean(text(item.el)))card=card.parentElement;
-      if(card&&card!==document.body&&assessment.test(clean(text(card)))){
-        return {kind:'paused',key,reason:'assessment',message:'Voltaire propose une évaluation pour poursuivre ce parcours.'};
+      if (card && card !== document.body && assessment.test(clean(text(card)))) {
+        if (!selectedValidation || validationTitle(clean(text(card))) !== selectedValidation) {
+          return {kind:'paused',key,reason:'assessment',message:'Voltaire propose une évaluation pour poursuivre ce parcours.'};
+        }
+      } else if (selectedValidation) {
+        return {kind:'waiting',key,message:'Attente de l’écran correspondant à la validation sélectionnée.'};
       }
       return {kind:'entry',key,action:describe(item,card&&card!==document.body?card:null)};
     }
@@ -72,25 +85,46 @@ function readLearningNavigation(input){
     const choices=[],modules=[];let loading=false;
     const sectionLabels=[...document.querySelectorAll('div,span,h1,h2,h3,h4')].filter(el=>visible(el)&&
       /^(?:Orthographe|Expression|Expression Orale|Courriel)$/i.test(clean(text(el))));
-    for(const item of allStarts){
+    const catalogControls = controls.filter(({el}) => startLabel.test(clean(text(el))) || revisionLabel.test(clean(text(el))));
+    for(const item of catalogControls){
       let card=item.el.parentElement;
       while(card&&card!==document.body&&clean(text(card))===clean(text(item.el)))card=card.parentElement;
-      if(!card||card===document.body||[...card.querySelectorAll(selector)].filter(el=>startLabel.test(clean(text(el)))).length!==1){loading=true;continue;}
+      if(!card||card===document.body||[...card.querySelectorAll(selector)].filter(el=>startLabel.test(clean(text(el))) || revisionLabel.test(clean(text(el)))).length!==1){loading=true;continue;}
       const context=clean(text(card));
       const sectionNode=sectionLabels.filter(el=>!!(el.compareDocumentPosition(item.el)&Node.DOCUMENT_POSITION_FOLLOWING)).at(-1);
       const section=sectionNode?clean(text(sectionNode)):'';
       const name=text(card).split(/\n/).map(clean).find(line=>line&&
-        !/^(?:\d+\s*%|niveau\s|commencer|reprendre|continuer|effectuez l[’']évaluation)/i.test(line))||
+        !/^(?:\d+\s*%|niveau\s|commencer|reprendre|continuer|réviser|effectuez l[’']évaluation)/i.test(line))||
         (assessment.test(context)?section:'');
       if(!name){loading=true;continue;}
       const title=[section&&section!==name&&section,name].filter(Boolean).join(' — ');
-      const status=assessment.test(context)?'assessment':completed.test(context)?'completed':
-        /terminer le précédent|pas inclus/i.test(context)?'locked':enabled(item.el)?'ready':'loading';
+      const label = clean(text(item.el));
+      const status = assessment.test(context) ? 'assessment' : completed.test(context) || revisionLabel.test(label) ? 'completed' :
+        /terminer le précédent|pas inclus/i.test(context) ? 'locked' : enabled(item.el) ? 'ready' : 'loading';
       const identity={title,name,section};
-      modules.push({...identity,status});
+      modules.push({
+        ...identity, status,
+        ...(status === 'assessment' ? { assessmentType: assessmentType(context) } : {}),
+        ...(revisionLabel.test(label) ? { revisionAvailable: enabled(item.el) } : {})
+      });
       if(status==='loading')loading=true;
-      if(status!=='ready')continue;
-      choices.push({...describe(item,card),...identity,url:location.href,level:'Entraînement',action:clean(text(item.el)),joined:true});
+      const revision = includeRevision && status === 'completed' && revisionLabel.test(label) && enabled(item.el);
+      const validation = includeValidation && status === 'assessment' && assessmentType(context) === 'validation' &&
+        enabled(item.el) && validationTitle(context);
+      if (status !== 'ready' && !revision && !validation) continue;
+      choices.push({ ...describe(item, card), ...identity, url: location.href,
+        level: validation ? 'Validation' : revision ? 'Révision' : 'Entraînement', action: label, joined: true,
+        ...(validation ? { assessment: validation } : {}) });
+    }
+    const unavailableLabels = [...document.querySelectorAll('div,span,p')].filter(el => visible(el) &&
+      /^ce parcours n[’']est pas inclus(?: dans votre entraînement)?[.!]?$/i.test(clean(text(el))));
+    for (const unavailable of unavailableLabels) {
+      const sectionNode = sectionLabels.filter(el =>
+        el.compareDocumentPosition(unavailable) & Node.DOCUMENT_POSITION_FOLLOWING).at(-1);
+      if (sectionNode) {
+        const name = clean(text(sectionNode));
+        modules.push({ title: name, name, section: name, status: 'not-included' });
+      }
     }
     // A completed module can lose its start button entirely. Look for its
     // exact label and terminal state together in its own card.
@@ -101,7 +135,7 @@ function readLearningNavigation(input){
       for(const label of labels.filter(el=>!labels.some(other=>other!==el&&el.contains(other)))){
         let card=label.parentElement;
         for(let depth=0;card&&card!==document.body&&depth<6;depth++,card=card.parentElement){
-          if(allStarts.some(item=>card.contains(item.el)))break;
+          if(catalogControls.some(item=>card.contains(item.el)))break;
           if(!completed.test(clean(text(card))))continue;
           const sectionNode=sectionLabels.filter(el=>!!(el.compareDocumentPosition(label)&Node.DOCUMENT_POSITION_FOLLOWING)).at(-1);
           const section=sectionNode?clean(text(sectionNode)):'';
@@ -115,7 +149,7 @@ function readLearningNavigation(input){
     if(choices.length||resumeModule)return {kind:'catalog',key,choices,modules:uniqueModules};
     if(!loading&&uniqueModules.length){
       const assessmentRequired=uniqueModules.some(module=>module.status==='assessment');
-      return {kind:'unavailable',key,reason:assessmentRequired?'assessment':'no-training',message:assessmentRequired?
+      return {kind:'unavailable',key,modules:uniqueModules,reason:assessmentRequired?'assessment':'no-training',message:assessmentRequired?
         'Voltaire ne propose plus d’entraînement accessible. Les parcours restants demandent une évaluation initiale ou une validation.' :
         'Voltaire ne propose actuellement aucun entraînement à poursuivre dans ce catalogue.'};
     }
@@ -144,9 +178,15 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
   const checkpoint=options.checkpoint||(async()=>options.signal?.throwIfAborted());
   const wait=dependencies.wait||((ms)=>delay(ms,undefined,{signal:options.signal}));
   const resumeModule=provider==='voltaire'?options.resumeModule:null;
+  const showOptionalVoltaireCourses = provider === 'voltaire' && options.chooseCourse && typeof options.choose === 'function' &&
+    !resumeModule && !options.visitedActivities;
+  let selectedValidation;
   const read=dependencies.read||(async()=>{
     try {
-      return await page.evaluate(readLearningNavigation,resumeModule?{provider,resumeModule}:provider);
+      return await page.evaluate(readLearningNavigation, {
+        provider, resumeModule, selectedValidation,
+        includeRevision: showOptionalVoltaireCourses, includeValidation: showOptionalVoltaireCourses
+      });
     } catch (error) {
       if(!/Execution context was destroyed|Cannot find context with specified id|because of a navigation/i.test(error.message))throw error;
       return {kind:'waiting',message:'Chargement du catalogue après la navigation.'};
@@ -200,6 +240,10 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
       await wait(200);continue;
     }
     diagnostics.pageUrl=state.key;diagnostics.state=state.kind;
+    if (provider === 'voltaire' && state.modules) {
+      diagnostics.catalog = state.modules.map(({ title, status, assessmentType, revisionAvailable }) =>
+        ({ title, status, assessmentType, revisionAvailable }));
+    }
     if(state.kind==='blocked')throw new Error(state.message);
     if(state.kind==='paused')return stop(state.reason,state.message);
     if(state.kind==='unavailable'){
@@ -233,7 +277,6 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
       let chosen;
       if(resumeModule){
         const choices=findModule(state.choices,resumeModule);
-        diagnostics.catalog=state.modules?.map(({title,status})=>({title,status}));
         if(choices.length===1)chosen=choices[0];
         else {
           const modules=findModule(state.modules||[],resumeModule);
@@ -296,6 +339,10 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
       }
       const match=matching[0];
       state={...fresh,action:match};diagnostics.selected=match.title;
+      if (match.assessment) {
+        selectedValidation = match.assessment;
+        diagnostics.assessment = match.assessment;
+      }
       if (options.visitedActivities) diagnostics.activityId = activityIdentity(provider, match);
       if(match.name)diagnostics.module={title:match.title,name:match.name,section:match.section};
     }

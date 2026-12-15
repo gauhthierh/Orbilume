@@ -2,7 +2,7 @@
 
 ## Dépôt et versions
 
-Le workflow `.github/workflows/build.yml` utilise le propriétaire et le nom du dépôt d’exécution pour configurer le canal GitHub. Les paquets construits localement sans configuration de publication désactivent ce canal. Le workflow suppose que la branche de distribution s’appelle `main`.
+Le workflow `.github/workflows/build.yml` utilise le propriétaire et le nom du dépôt d’exécution pour configurer le canal GitHub. Un build local peut aussi déduire ce canal du remote Git, même avec `--publish never`. Vérifier `dist/win-unpacked/resources/app-update.yml` pour identifier le canal inscrit dans le paquet Windows. Le contrôle automatique est désactivé quand ce fichier est absent. Le workflow suppose que la branche de distribution s’appelle `main`.
 
 1. Valider le contenu à publier et l’identité du propriétaire. La copie de distribution se prépare à partir des sources, avec un historique propre lorsque l’historique d’origine est absent ou contient des données privées.
 2. À chaque distribution, augmenter la version stable dans `package.json` et `package-lock.json`, par exemple via `npm version patch --no-git-tag-version`. La version doit dépasser les versions stables déjà publiées. Les pushes et demandes de fusion lancent les contrôles. Déclencher manuellement le workflow avec l’option de publication pour créer une release.

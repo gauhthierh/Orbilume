@@ -144,6 +144,84 @@ test('Voltaire identifies a 100% module card with no button and leaves other mod
   } finally {await page?.close();await browser.close();}
 });
 
+test('Voltaire reports assessment, revision and enrollment states from the module catalogue', async () => {
+  const { readLearningNavigation, prepareLearningNavigation } = require('./app/adapters/learning-navigation.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://apprentissage.appli3.projet-voltaire.fr/selection-module');
+    await page.setContent(`
+      <section><h2>Orthographe</h2>
+        <article><div>Supérieur</div><div>99 %</div><div>Validation des niveaux 1 à 4</div><button>Continuer</button></article>
+        <article><div>Orthotypographie</div><div>100 %</div><div>Test blanc</div><button>Réviser</button></article>
+        <article><div>Excellence</div><div>100 %</div><div>1. Atrée</div><button>Réviser</button></article>
+      </section>
+      <section><h2>Expression</h2><article><p>Effectuez l’évaluation initiale avant de commencer l’entraînement.</p><button>Commencer</button></article></section>
+      <div><div><h2>Expression Orale</h2></div></div><div><p>Ce parcours n’est pas inclus dans votre entraînement.</p></div>
+      <section><h2>Courriel</h2><article><p>Effectuez l’évaluation initiale avant de commencer l’entraînement.</p><button>Commencer</button></article></section>
+    `);
+    await page.locator('button').evaluateAll(buttons => {
+      for (const button of buttons) button.onclick = () => window.clicked = true;
+    });
+    const state = await page.evaluate(readLearningNavigation, 'voltaire');
+    assert.equal(state.kind, 'unavailable');
+    const diagnostics = {};
+    await prepareLearningNavigation(page, 'voltaire', {}, diagnostics, { timeoutMs: 0 });
+    assert.equal(diagnostics.reason, 'assessment');
+    assert.deepEqual(diagnostics.catalog.map(({ title, status, assessmentType, revisionAvailable }) =>
+      [title, status, assessmentType ?? null, revisionAvailable ?? false]), [
+      ['Orthographe — Supérieur', 'assessment', 'validation', false],
+      ['Orthographe — Orthotypographie', 'assessment', 'mock-test', true],
+      ['Orthographe — Excellence', 'completed', null, true],
+      ['Expression', 'assessment', 'initial-assessment', false],
+      ['Courriel', 'assessment', 'initial-assessment', false],
+      ['Expression Orale', 'not-included', null, false]
+    ]);
+    assert.equal(await page.evaluate(() => Boolean(window.clicked)), false);
+    await page.getByRole('button', { name: 'Réviser' }).last().evaluate(button => {
+      button.onclick = () => history.pushState({}, '', '/entrainement/excellence');
+    });
+    const revision = {};
+    await prepareLearningNavigation(page, 'voltaire', {
+      chooseCourse: true,
+      choose: choices => {
+        assert.deepEqual(choices.map(({ name, level, action }) => [name, level, action]),
+          [['Supérieur', 'Validation', 'Continuer'], ['Excellence', 'Révision', 'Réviser']]);
+        return choices[1];
+      }
+    }, revision);
+    assert.equal(revision.selected, 'Orthographe — Excellence');
+    assert.equal(new URL(page.url()).pathname, '/entrainement/excellence');
+    assert.equal(await page.evaluate(() => Boolean(window.clicked)), false);
+    await page.evaluate(() => {
+      history.replaceState({}, '', '/selection-module');
+      document.querySelector('article button').onclick = () => {
+        history.pushState({}, '', '/niveaux');
+        document.body.innerHTML = '<article><h2>Validation des niveaux 1 à 4</h2><button>Continuer</button></article>';
+        document.querySelector('button').onclick = () => history.pushState({}, '', '/exercice');
+      };
+    });
+    const validation = {};
+    await prepareLearningNavigation(page, 'voltaire', {
+      chooseCourse: true,
+      choose: choices => choices.find(choice => choice.name === 'Supérieur')
+    }, validation);
+    assert.equal(validation.assessment, 'validation des niveaux 1 à 4');
+    assert.equal(new URL(page.url()).pathname, '/exercice');
+    await page.evaluate(() => history.replaceState({}, '', '/niveaux'));
+    const unselected = await page.evaluate(readLearningNavigation, 'voltaire');
+    const changed = await page.evaluate(readLearningNavigation, {
+      provider: 'voltaire', selectedValidation: 'validation des niveaux 5 à 8'
+    });
+    assert.equal(unselected.kind, 'paused');
+    assert.equal(changed.kind, 'paused');
+  } finally {
+    await page?.close();
+    await browser.close();
+  }
+});
+
 test('Voltaire awaits the completion return button and never treats an ordinary menu link as success',async()=>{
   const {readLearningPage}=require('./app/adapters/learning-page.cjs');const browser=await connectFixtureBrowser();let page;
   try{
