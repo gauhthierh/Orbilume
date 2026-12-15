@@ -3,7 +3,7 @@ const { pointerClick } = require('./pointer-action.cjs');
 
 // Executed in the page, without timers, prototype patches or React writes.
 // DOM/React shapes were reviewed in the repositories listed in THIRD-PARTY.md.
-function readLearningPage({ provider, quiz = null, diagnostics = false }) {
+function readLearningPage({ provider, quiz = null, diagnostics = false, timedAssessment, assessmentInProgress }) {
   const norm = value => {
     const decoder=document.createElement('textarea');
     decoder.innerHTML=String(value || '').replace(/<[^>]*>/g, '');
@@ -24,6 +24,67 @@ function readLearningPage({ provider, quiz = null, diagnostics = false }) {
   if (provider === 'seven') {
     if (/^\/(?:login|connexion)(?:\/|$)/i.test(route) || items('input[type="password"]').length) {
       return result('blocked', 'session-expired', {message:'La session 7Speaking a expiré. Reconnectez-vous dans Comet avant de reprendre.'});
+    }
+    const tabSelector = '.appBarTabs__testTab, button, [role="tab"], [role="button"]';
+    const studyTabs = items(tabSelector).filter(({ el }) =>
+      /^(?:test de compréhension|comprehension test)$/.test(norm(el.getAttribute('aria-label') || el.innerText)));
+    if (/^\/(?:document|professional-survival-kit)(?:\/|$)/.test(route) || studyTabs.length) {
+      const controls = items(buttons);
+      const headings = items('h1,h2,h3,h4,[role="heading"],strong,p,div,span');
+      const available = ({ el }) => !el.matches(':disabled') && !el.closest('[aria-disabled="true"]');
+      const label = ({ el }) => norm(el.innerText?.trim() || el.getAttribute('aria-label') ||
+        el.getAttribute('title') || el.querySelector('svg title')?.textContent || el.getAttribute('data-action'));
+      const rank = (heading, item) => {
+        const name = label(item);
+        if (heading === "votre interface d'étude") return /^(?:démarrer|commencer|start)$/.test(name) ? 1 : 0;
+        if (/^(?:fermer(?: le (?:guide|tutoriel|diaporama))?|close(?: (?:tour|guide))?|[×✕✖])$/.test(name)) return 3;
+        if (/^(?:ignorer|passer|skip|terminer|done|last)$/.test(name)) return 2;
+        return /^(?:suivant|next|continuer|continue)$/.test(name) ? 1 : 0;
+      };
+      const panels = new Map();
+      for (const { el } of headings) {
+        const heading = norm(el.innerText);
+        if (heading !== "votre interface d'étude" && heading !== 'quelques précieux conseils') continue;
+        for (let box = el.parentElement; box && box !== document.body; box = box.parentElement) {
+          const scoped = controls.filter(item => box.contains(item.el));
+          // Never climb out of a guide into the underlying study interface.
+          if (studyTabs.some(item => box.contains(item.el))) break;
+          const relevant = scoped.filter(item => rank(heading, item));
+          if (relevant.length || box.matches('[role="dialog"],dialog,[data-tour-elem="popover"]')) {
+            panels.set(box, { heading, relevant });
+            break;
+          }
+        }
+      }
+      if (panels.size) {
+        const candidates = new Map();
+        for (const [box, { heading, relevant }] of panels) {
+          for (const item of relevant.filter(available)) {
+            candidates.set(item.el, { box, item, rank: rank(heading, item) });
+          }
+        }
+        const ordered = [...candidates.values()].sort((a, b) => b.rank - a.rank);
+        // During the handoff the outgoing guide can still be mounted. The
+        // overlay actually receiving pointer input identifies the active guide.
+        const reachable = ordered.filter(({ item }) => {
+          const rect = item.el.getBoundingClientRect();
+          return item.el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        });
+        const choices = reachable.length ? reachable : ordered;
+        const chosen = choices[0];
+        if (chosen && choices[1]?.rank !== chosen.rank) {
+          const { box, item } = chosen;
+          return result('action', 'study-guide:' + norm(box.innerText) + ':' + label(item), {
+            actions: [{
+              type: 'click', ...target(buttons, item), contextText: box.innerText.trim(),
+              ...(item.el.hasAttribute('aria-label') ? { ariaLabel: item.el.getAttribute('aria-label') } : {}),
+              ...(item.el.hasAttribute('title') ? { targetTitle: item.el.getAttribute('title') } : {}),
+              ...(item.el.hasAttribute('data-action') ? { dataAction: item.el.getAttribute('data-action') } : {})
+            }]
+          });
+        }
+        return result('waiting', 'study-guide-loading', { message: 'Attente d’une commande accessible dans le guide d’étude 7Speaking.' });
+      }
     }
     if (items('.result-container').length) return result('done', 'results');
 
@@ -69,7 +130,7 @@ function readLearningPage({ provider, quiz = null, diagnostics = false }) {
     const next = controls.filter(({el}) => /^(suivant|next|continuer|continue)$/i.test(el.innerText.trim()) &&
       !el.matches(':disabled,[aria-disabled="true"]'));
     if (title && next.length === 1) return click('next:' + (question?.id ?? '') + ':' + title, next[0], controlSelector);
-    if (next.length > 1) return result('waiting','next-ambiguous',{message:'Plusieurs boutons Suivant ou Continuer sont visibles dans le quiz 7Speaking.'});
+    if (title && next.length > 1) return result('waiting','next-ambiguous',{message:'Plusieurs boutons Suivant ou Continuer sont visibles dans le quiz 7Speaking.'});
 
     if (title && question) {
       const key = 'question:' + question.id + ':' + title;
@@ -88,6 +149,42 @@ function readLearningPage({ provider, quiz = null, diagnostics = false }) {
           if (matches.length === 1) return result('answer', key, {actions:[{type:'click',...target(selector,matches[0])},submit]});
           return result('waiting', key, {message:'Le choix attendu ne correspond pas encore à une option unique affichée dans 7Speaking.'});
         }
+      }
+      if (question.variant === 'choice' && Array.isArray(answers) && answers.length > 1 && Array.isArray(options)) {
+        const selector = '.answer-container :is(button,[role="checkbox"],input[type="checkbox"])';
+        const controls = items(selector).filter(({ el }) => !el.matches(':disabled,[aria-disabled="true"]'));
+        const required = new Set(answers.map(answer => String(answer?.id ?? '')));
+        const optionIds = new Set(options.map(option => String(option?.id ?? '')));
+        if (required.has('') || optionIds.has('') || required.size !== answers.length ||
+          optionIds.size !== options.length || [...required].some(id => !optionIds.has(id))) {
+          return result('unsupported', key, { message: 'Identifiants de réponse multiple 7Speaking incomplets.' });
+        }
+        if (controls.length !== options.length) {
+          return result('waiting', key, { message: 'Attente de l’affichage complet des choix 7Speaking.' });
+        }
+        const used = new Set();
+        const actions = [];
+        for (const [index, option] of options.entries()) {
+          const label = norm(option.value ?? option.label);
+          const matches = controls.filter(({ el }) => label
+            ? norm(el.innerText || el.getAttribute('aria-label') || el.labels?.[0]?.innerText) === label
+            : el.getAttribute('value') === String(index));
+          const item = matches[0];
+          if (matches.length !== 1 || used.has(item.el)) {
+            return result('waiting', key, { message: 'Les cases 7Speaking ne correspondent pas aux choix attendus.' });
+          }
+          used.add(item.el);
+          const el = item.el;
+          const checked = el.matches('input[type="checkbox"]') ? String(el.checked)
+            : el.getAttribute('aria-checked') ?? el.getAttribute('aria-pressed');
+          if (checked !== 'true' && checked !== 'false') {
+            return result('unsupported', key, { message: 'L’état des cases 7Speaking ne peut pas être vérifié.' });
+          }
+          const selectionId = String(option.id);
+          const selected = required.has(selectionId);
+          if ((checked === 'true') !== selected) actions.push({ type: 'click', ...target(selector, item), selectionId, selected, previousSelection: checked });
+        }
+        return result('answer', key, { actions: [...actions, submit] });
       }
       if (question.variant === 'fill' && Array.isArray(answers) && answers.length === 1 &&
         ['string','number'].includes(typeof answers[0]?.value)) {
@@ -111,26 +208,53 @@ function readLearningPage({ provider, quiz = null, diagnostics = false }) {
         'Plusieurs questions 7Speaking ont le même intitulé. Attente de la question active.' :
         'Les données du quiz ne correspondent pas encore à la question affichée.'});
     }
-    const tabs = items('.appBarTabs__testTab').filter(({el}) => !el.matches(':disabled,[aria-disabled="true"]'));
-    if (tabs.length === 1 && /^\/document\//.test(route)) return click('open-quiz', tabs[0], '.appBarTabs__testTab');
+    if (studyTabs.length === 1 && !studyTabs[0].el.matches(':disabled,[aria-disabled="true"]') &&
+      studyTabs[0].el.getAttribute('aria-selected') !== 'true') {
+      return click('open-quiz', studyTabs[0], tabSelector);
+    }
+    if (items('.cky-btn-reject').length) {
+      return result('waiting', 'cookie-preferences', { message: '7Speaking attend vos préférences de cookies dans Comet.' });
+    }
+    if (/^\/workshop\/linguistic-content\/grammar\/sheet\/\d+(?:\/|$)/.test(route)) {
+      if (items('main,article,h1,h2,[role="main"]').some(({ el }) => el.innerText.trim().length > 20)) {
+        return result('unsupported', 'grammar-sheet', {
+          message: 'La fiche de grammaire 7Speaking est ouverte. Aucun exercice compatible n’a été identifié sur cet écran.'
+        });
+      }
+      return result('waiting', 'grammar-loading', { message: 'La fiche de grammaire 7Speaking n’a pas fini de se charger.' });
+    }
+    if (/^\/professional-survival-kit\/\d+(?:\/|$)/.test(route)) {
+      return result('waiting', 'professional-loading', { message: 'Attente du test de compréhension du module d’anglais professionnel 7Speaking.' });
+    }
     return result('waiting', 'page', {message:'Ouvrez une activité ou un quiz 7Speaking dans Comet.'});
   }
 
   if (/^\/redirection\/?$/.test(route) && /connexion perdue/i.test(body)) {
     return result('blocked', 'session-expired', { message: 'Voltaire a fermé la session. Rouvrez l’entraînement depuis le portail Projet Voltaire.' });
   }
-  if (/^\/evaluation(?:\/|$)/.test(route)) {
-    const message = button(/^oui$/i)
-      ? 'Cette évaluation attend votre confirmation dans Comet. Le chronomètre démarre après « Oui ».'
-      : 'Ce format d’évaluation demande une intervention dans Comet.';
-    return result('unsupported', 'initial-assessment', { message });
-  }
-  if (/souhaitez-vous commencer le test blanc/i.test(body) && button(/^oui$/i)) {
-    return result('unsupported', 'mock-test-confirmation', {
-      message: 'Le test blanc attend votre confirmation dans Comet. Le chronomètre démarre après « Oui ».'
+  const evaluationPage = /^\/evaluation(?:\/|$)/.test(route);
+  const assessmentPrompt = evaluationPage && /souhaitez-vous (?:lancer|commencer|démarrer) l'évaluation/i.test(norm(body))
+    ? 'initial-assessment' : /souhaitez-vous commencer le test blanc/i.test(norm(body)) ? 'mock-test' : null;
+  if (assessmentPrompt) {
+    const confirms = items(buttons).filter(({ el }) => /^oui$/i.test(el.innerText.trim()) &&
+      !el.matches(':disabled,[aria-disabled="true"]'));
+    if (timedAssessment === assessmentPrompt && confirms.length === 1) {
+      return click('start-timed-' + assessmentPrompt, confirms[0]);
+    }
+    const reason = assessmentPrompt === 'mock-test' ? 'mock-test-confirmation' : 'initial-assessment';
+    return result('unsupported', reason, {
+      message: 'Cette tentative attend votre confirmation dans Comet. Le chronomètre démarre après « Oui ».'
     });
   }
+  if ((evaluationPage || timedAssessment) && /^(?:fin de l[’']évaluation|l[’']évaluation est terminée)[.!\s]*$/im.test(body)) {
+    return result('done', 'assessment-results');
+  }
   if(route==='/niveaux'){
+    if (timedAssessment === 'mock-test' && assessmentInProgress &&
+        /^dernier score\s*:\s*\d+(?:[,.]\d+)?\s*%\s*$/im.test(body) &&
+        button(/^voir le détail de mes tests blancs$/i)) {
+      return result('done', 'mock-test-results');
+    }
     const starts=items(buttons).filter(x=>/^(commencer|continuer|reprendre)$/i.test((x.el.innerText||'').trim())&&!x.el.matches(':disabled,[aria-disabled="true"]'));
     if(starts.length!==1)return result('waiting','level-menu',{
       levelMenuLoading:starts.length===0,
@@ -144,7 +268,7 @@ function readLearningPage({ provider, quiz = null, diagnostics = false }) {
     if(/validation|test blanc|évaluation/i.test(context))return result('unsupported','level-assessment',{message:'Le menu Voltaire propose une évaluation. Ce format doit être ouvert manuellement.'});
     return result('action','start-level:'+norm(context),{actions:[{type:'click',...target(buttons,starts[0]),...(context?{contextText:context}:{})}]});
   }
-  if (!/\/exercice|\/entrainement/.test(route)) return result('waiting', 'page', { message: 'Ouvrez un entraînement Projet Voltaire dans Comet.' });
+  if (!evaluationPage && !/\/exercice|\/entrainement/.test(route)) return result('waiting', 'page', { message: 'Ouvrez un entraînement Projet Voltaire dans Comet.' });
   // A rule notification can cover the correction and its Suivant button.
   const modalContent = '[data-testid="modal"] [data-testid="modal-wrapper"]';
   const ruleDialogs = items(modalContent).filter(({el}) => /^règle acquise$/im.test(el.innerText));
@@ -165,7 +289,8 @@ function readLearningPage({ provider, quiz = null, diagnostics = false }) {
     if(back.length!==1)return result('waiting','level-completion-loading',{message:'Niveau réussi. Attente du bouton de retour au menu…'});
     return click('level-completed',back[0],buttons,{levelCompleted:true});
   }
-  if (/^(?:entraînement terminé|entrainement termine|session terminée|bilan de la session)[.!\s]*$/im.test(body)) {
+  if (/^(?:entraînement terminé|entrainement termine|session terminée|bilan de la session)[.!\s]*$/im.test(body) ||
+      (evaluationPage || timedAssessment) && /^(?:évaluation terminée|test blanc terminé|bilan de l[’']évaluation|résultats du test blanc)[.!\s]*$/im.test(body)) {
     return result('done', 'results');
   }
   const nextButtons = items(buttons).filter(({el}) =>
@@ -229,6 +354,97 @@ function readLearningPage({ provider, quiz = null, diagnostics = false }) {
   // Traverse only the displayed app's ancestors and hook values; cap both
   // depth and object count because React objects can contain cycles.
   const roots = items('div[tabindex="0"]');
+  const activeEvaluation = (controls, type) => {
+    const active = new Map();
+    for (const { el } of controls) {
+      let fiber = el[Object.keys(el).find(key => key.startsWith('__reactFiber$'))];
+      for (let depth = 0; fiber && depth < 80; depth++, fiber = fiber.return) {
+        const exercise = fiber.memoizedProps?.exercise;
+        if (exercise?.type === type && exercise.id != null) {
+          active.set(exercise.id, exercise);
+          break;
+        }
+      }
+    }
+    return active.size === 1 ? active.values().next().value : null;
+  };
+  if (evaluationPage && /mot ou le groupe de mots dont le sens est le plus proche/i.test(body)) {
+    const selector = 'div[tabindex="0"]';
+    const exercise = activeEvaluation(roots, 'pick_out_nearest');
+    if (!exercise || !Array.isArray(exercise.words)) {
+      return result('waiting', 'vocabulary-loading', {message:'Attente des choix de vocabulaire de l’évaluation.'});
+    }
+    const instruction = norm(exercise.instructionWord);
+    const expected = exercise.words.filter(word => word?.isAnswer === true);
+    const answer = expected.length === 1 ? norm(expected[0].text) : '';
+    const choices = answer && answer !== instruction ? roots.filter(({el}) => norm(el.innerText) === answer) : [];
+    if (instruction && norm(body).includes(instruction) && choices.length === 1) {
+      return result('answer', 'nearest:' + exercise.id, {actions:[{type:'click',...target(selector,choices[0])}]});
+    }
+    return result('unsupported', 'nearest:' + exercise.id, {message:'Le choix de vocabulaire de l’évaluation ne peut pas être ciblé sans ambiguïté.'});
+  }
+  if (evaluationPage && /cliquez sur l'anomalie identifiée/i.test(norm(body))) {
+    const exercise = activeEvaluation(roots, 'email_pick_out_one');
+    if (!exercise || !Array.isArray(exercise.options)) {
+      return result('waiting', 'email-choice-loading', {message:'Attente des choix du courriel affiché.'});
+    }
+    const key = 'email-choice:' + exercise.id;
+    const expected = exercise.options.filter(option => option?.isAnswer === true);
+    const answer = expected.length === 1 ? norm(expected[0].text) : '';
+    const choices = answer ? roots.filter(({el}) => norm(el.innerText) === answer) : [];
+    if (choices.length === 1) return result('answer', key, {actions:[{type:'click',...target('div[tabindex="0"]',choices[0])}]});
+    return result('unsupported', key, {message:'Le choix du courriel ne peut pas être ciblé sans ambiguïté.'});
+  }
+  if (evaluationPage && /carré de choix/i.test(body)) {
+    const exercise = activeEvaluation(roots, 'pick_out_one');
+    if (!exercise || !Array.isArray(exercise.words)) {
+      return result('waiting', 'square-choice-loading', {message:'Attente du carré de choix de l’évaluation.'});
+    }
+    const key = 'square-choice:' + exercise.id;
+    const title = norm(exercise.sentence);
+    const expected = exercise.words.filter(word => word?.isAnswer === true);
+    const answer = expected.length === 1 ? norm(expected[0].text) : '';
+    const choices = answer ? roots.filter(({el}) => norm(el.innerText) === answer) : [];
+    if (title && norm(body).includes(title) && choices.length === 1) {
+      return result('answer', key, {actions:[{type:'click',...target('div[tabindex="0"]',choices[0])}]});
+    }
+    return result('unsupported', key, {message:'Le carré de choix ne peut pas être ciblé sans ambiguïté.'});
+  }
+  if (evaluationPage && /ce courriel professionnel va être envoyé/i.test(body)) {
+    const selector = 'span[data-testid="span"][tabindex="0"]';
+    const spans = items(selector);
+    const exercise = activeEvaluation([...spans, ...roots], 'click_on_email');
+    if (!exercise?.emailContent) return result('waiting', 'email-loading', {message:'Attente des données du courriel affiché.'});
+    const key = 'email:' + exercise.id;
+    if (exercise.hasMistake === false) {
+      const send = items('button').filter(({el}) => /^envoyer \(il n'y a pas de faute\)$/.test(norm(el.innerText)));
+      if (send.length === 1) {
+        if (send[0].el.matches(':disabled,[aria-disabled="true"]')) {
+          return result('waiting', key, {message:'Attente du bouton Envoyer ou du bilan du courriel.'});
+        }
+        return result('answer', key, {actions:[{type:'click',...target('button',send[0])}]});
+      }
+    } else if (exercise.hasMistake === true) {
+      const labels = {from:'de', to:'à', cc:'cc', cci:'cci', object:'objet', attachment:'pj'};
+      for (const [field, parts] of [['body', exercise.emailContent.body], ...Object.entries(exercise.emailContent.header || {})]) {
+        if (!Array.isArray(parts)) continue;
+        for (const part of parts) {
+          if (part?.mistake !== true || typeof part.text !== 'string') continue;
+          const marked = norm(part.text);
+          const label = labels[field];
+          const matches = spans.filter(({el}) => {
+            const text = norm(el.innerText);
+            if (marked ? text !== marked : !label || !/^_+$/.test(text)) return false;
+            if (!label) return Boolean(marked);
+            const row = el.parentElement?.closest(selector);
+            return Boolean(row && norm(row.innerText).startsWith(label + ' :'));
+          });
+          if (matches.length === 1) return result('answer', key, {actions:[{type:'click',...target(selector,matches[0])}]});
+        }
+      }
+    }
+    return result('unsupported', key, {message:'La réponse de ce courriel ne peut pas être ciblée sans ambiguïté.'});
+  }
   const exercises = new Map(); const currentExercises = new Map();
   const exerciseKey = exercise => String(exercise.id ?? JSON.stringify(exercise.sentence || exercise.columns));
   const visited = new WeakSet(); let budget = 12000;
@@ -363,35 +579,56 @@ async function fetchSevenQuiz(id) {
   }
   return payload;
 }
+function isUnsentLearningAction(error) {
+  return ['TARGET_NOT_REACHABLE', 'LEARNING_TARGET_CHANGED'].includes(error?.code);
+}
+
 async function applyLearningAction(page, action, { checkpoint = async () => {} } = {}) {
   const timeout = 5000;
   const locator = page.locator(action.selector).nth(action.index);
-  await locator.waitFor({ state: 'visible', timeout });
-  const control = await locator.elementHandle({ timeout });
+  let control;
   try {
+    await locator.waitFor({ state: 'visible', timeout });
+    control = await locator.elementHandle({ timeout });
+  } catch (error) {
+    if (error.name !== 'TimeoutError') throw error;
+    throw Object.assign(new Error('La commande attendue ne s’affiche pas.', { cause: error }), { code: 'LEARNING_TARGET_CHANGED' });
+  }
+  try {
+    const verify = async () => {
+      const reason = await control.evaluate((el, expected) => {
+        const changed = !el.isConnected || !el.getClientRects().length ||
+          el.closest('[hidden],[aria-hidden="true"],[inert]') ||
+          (el.innerText || el.textContent || '').trim() !== expected.text ||
+          Object.hasOwn(expected, 'valueAttribute') && el.getAttribute('value') !== expected.valueAttribute ||
+          Object.hasOwn(expected, 'ariaLabel') && el.getAttribute('aria-label') !== expected.ariaLabel ||
+          Object.hasOwn(expected, 'targetTitle') && el.getAttribute('title') !== expected.targetTitle ||
+          Object.hasOwn(expected, 'dataAction') && el.getAttribute('data-action') !== expected.dataAction;
+        if (expected.type === 'fill') {
+          if (changed || el.disabled || el.readOnly ||
+            Object.hasOwn(expected, 'expectedValue') && el.value !== expected.expectedValue) {
+            return 'Champ modifié avant la saisie.';
+          }
+          return;
+        }
+        if (changed) return 'Cible modifiée avant le clic.';
+        if (expected.selectionId != null) {
+          const checked = el.matches('input[type="checkbox"]') ? String(el.checked)
+            : el.getAttribute('aria-checked') ?? el.getAttribute('aria-pressed');
+          if (checked !== expected.previousSelection) return 'La sélection a changé avant le clic.';
+        }
+        if (expected.contextText) {
+          let parent = el.parentElement;
+          for (let depth = 0; parent && depth < 8; depth++, parent = parent.parentElement) {
+            if ((parent.innerText || parent.textContent || '').trim() === expected.contextText) return;
+          }
+          return 'Le module a changé avant le clic.';
+        }
+      }, action);
+      if (reason) throw Object.assign(new Error(reason), { code: 'LEARNING_TARGET_CHANGED' });
+    };
     await checkpoint();
-    await control.evaluate((el, expected) => {
-      const changed = !el.isConnected || !el.getClientRects().length ||
-        el.closest('[hidden],[aria-hidden="true"],[inert]') ||
-        (el.innerText || el.textContent || '').trim() !== expected.text ||
-        Object.hasOwn(expected, 'valueAttribute') && el.getAttribute('value') !== expected.valueAttribute;
-      if (expected.type === 'fill') {
-        if (changed || el.disabled || el.readOnly ||
-          Object.hasOwn(expected, 'expectedValue') && el.value !== expected.expectedValue) {
-          throw new Error('Champ modifié avant la saisie.');
-        }
-        return;
-      }
-      if (changed) throw new Error('Cible modifiée avant le clic.');
-      if (expected.contextText) {
-        let parent = el.parentElement;
-        for (let depth = 0; parent && depth < 8; depth++, parent = parent.parentElement) {
-          if ((parent.innerText || parent.textContent || '').trim() === expected.contextText) return;
-        }
-        throw new Error('Le module a changé avant le clic.');
-      }
-    }, action);
-
+    await verify();
     await checkpoint();
     if (action.type === 'fill') {
       // Use browser editing events and commit on blur for controlled inputs.
@@ -406,9 +643,9 @@ async function applyLearningAction(page, action, { checkpoint = async () => {} }
     await control.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }));
     // The background tab can throttle the animation frames used by
     // ElementHandle.click(). Verify the hit target and issue one mouse click.
-    await pointerClick(page, control, { timeout, steps: 1, checkpoint, alreadyScrolled: true });
+    await pointerClick(page, control, { timeout, steps: 1, checkpoint, verify, alreadyScrolled: true, alternativePoints: true });
   } finally {
     await control.dispose().catch(() => {});
   }
 }
-module.exports = { readLearningPage, fetchSevenQuiz, applyLearningAction };
+module.exports = { readLearningPage, fetchSevenQuiz, applyLearningAction, isUnsentLearningAction };

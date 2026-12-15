@@ -12,7 +12,21 @@ Les installateurs incluent Electron et Node.js. Les utilisateurs ayant accès au
 | macOS Intel et Apple Silicon | `Comet-Studio-…-mac-universal.dmg` | Ouvrir le DMG et glisser Comet Studio dans Applications. |
 | Linux x64 | `Comet-Studio-…-linux-x86_64.AppImage` | Rendre le fichier exécutable avec `chmod u+x`, puis l’ouvrir dans une session graphique. |
 
-Dans **Réglages → Mises à jour**, utilisez **Rechercher une mise à jour** pour lancer le contrôle manuel. Studio vérifie aussi au démarrage puis toutes les quatre heures. Quand la mise à jour est prête, **Installer et redémarrer** devient disponible. Le redémarrage attend la fin des sessions et connexions en cours. Les comptes, réglages et rapports restent dans le profil utilisateur.
+### Première installation sous Windows
+
+1. Double-cliquez sur `Comet-Studio-2.0.6-win-x64.exe` et choisissez le dossier d’installation. L’installateur crée le raccourci **Comet Studio**. Electron, Node.js et les bibliothèques nécessaires au fonctionnement d’Orbilume sont déjà inclus.
+2. Si Comet est absent des dossiers d’installation habituels, l’installateur propose de le télécharger et de l’installer via WinGet. Acceptez cette étape pour utiliser les intégrations en ligne. Elle demande une connexion Internet et peut afficher les conditions de Perplexity. Si WinGet est indisponible ou échoue, l’installateur propose d’ouvrir la [page officielle de Comet](https://www.perplexity.ai/comet). La démonstration reste accessible après l’installation d’Orbilume.
+3. Lancez **Comet Studio**, ouvrez **Intégrations** et essayez **Terrain d’essai**. Pour une session réelle, choisissez votre intégration et connectez le compte correspondant dans Comet. Les vérifications supplémentaires du site, comme un CAPTCHA ou une double authentification, se terminent dans le navigateur.
+
+L’installation interactive réutilise un Comet déjà présent. Les installations silencieuses (`/S`) et les mises à jour d’Orbilume laissent le navigateur en place. Si Comet est installé dans un autre dossier, indiquez son exécutable dans **Réglages**. Go est requis uniquement pour les ateliers qui utilisent `gofmt`.
+
+### Mises à jour et publication GitHub
+
+Sous Windows, Orbilume vérifie le canal au démarrage puis toutes les cinq minutes pendant son exécution. Il télécharge la nouvelle release stable et attend la fin des sessions, connexions et dialogues de fichiers avant de redémarrer. Les comptes, réglages et rapports restent dans le profil utilisateur. **Réglages → Rechercher une mise à jour** permet aussi de vérifier le canal à la demande. Sur macOS et Linux, le contrôle périodique reste à quatre heures et l’installation se lance depuis les réglages.
+
+- Pour installer localement, prenez le `.exe` dans **Release-Windows**. Les deux autres fichiers du dossier, `latest.yml` et la `.blockmap`, servent au canal de mise à jour.
+- Pour publier, copiez le contenu de **Sources**, y compris `.github`, dans votre checkout GitHub. Gardez le `.git` du checkout. Poussez une version supérieure sur `main` pour que le workflow construise et publie la release Windows. Les fichiers de **Release-Windows** appartiennent aux **Releases** GitHub.
+- Chaque PC qui se met à jour depuis le dépôt privé a besoin d’un jeton de lecture GitHub configuré localement. Le [guide de publication](docs/PUBLICATION.md) décrit sa configuration, le premier push et les vérifications.
 
 ## Lancer depuis les sources
 
@@ -27,7 +41,7 @@ Installer [Node.js 22 ou plus récent](https://nodejs.org/) et placer les source
 
 Le premier lancement télécharge les composants nécessaires via npm. Les suivants réutilisent l’installation. Chaque système doit installer ses propres dépendances.
 
-Sous Windows, le lanceur utilise son propre dossier quel que soit le répertoire courant. Sur la machine qui possède le dossier parent `Comet`, son lanceur délègue à `Comet-Studio-corrige`. Si le démarrage échoue, relevez le message de la console ou de la boîte de dialogue. Vérifiez que le profil indiqué est accessible en écriture et que `sessions` est un dossier. Conservez une copie des données avant toute réparation du profil.
+Sous Windows, le lanceur utilise son propre dossier quel que soit le répertoire courant. Si le démarrage échoue, relevez le message de la console ou de la boîte de dialogue. Vérifiez que le profil indiqué est accessible en écriture et que `sessions` est un dossier. Conservez une copie des données avant toute réparation du profil.
 
 Alternative, dans ce dossier :
 
@@ -41,7 +55,7 @@ npm start
 Pour enregistrer les comptes **YQuest, 7Speaking et Projet Voltaire**, ouvrir **Comptes**, saisir les identifiants et mots de passe puis enregistrer chaque compte. Studio les conserve dans un fichier `.env` local dont le chemin est affiché et les utilise pour reconnecter le site choisi au lancement d'une session. Une session déjà active est réutilisée. Les mots de passe sont stockés en clair dans ce fichier, sans être affichés lors de la relecture ni inclus dans les rapports. CAPTCHA et double authentification peuvent encore demander votre intervention. Voir [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md).
 
 1. Dans **Intégrations**, choisir **Terrain d’essai** pour une démonstration qui n’interagit avec aucun site.
-2. Pour YQuest, installer [Comet](https://www.perplexity.ai/comet), puis se connecter à YQuest et Perplexity dans le navigateur.
+2. Ouvrir [Comet](https://www.perplexity.ai/comet), puis se connecter au site choisi. Pour YQuest, se connecter également à Perplexity dans le navigateur.
 3. Pour les exercices Go, installer [Go](https://go.dev/dl/) : `gofmt` doit être disponible. Son chemin peut être renseigné dans les réglages. Go n’est pas nécessaire pour ouvrir l’application ni pour la démonstration.
 4. Dans **Bien démarrer**, cliquer sur **Ouvrir / connecter Comet**. S’il était déjà ouvert sans CDP, le quitter entièrement puis recommencer. **Sur Mac : Comet > Quitter Comet (⌘Q)** ; fermer uniquement les fenêtres ne suffit pas.
 5. Le mode **Automatique** ouvre le panneau **Assistant** dès la connexion à YQuest, avant le choix du parcours, sur Windows comme sur Mac. Cette préparation n'envoie aucune requête. Sur Mac, les autorisations système initiales peuvent être demandées ; le mode Manuel reste disponible.
@@ -80,11 +94,11 @@ La commande `npm run test:offline` vérifie les interactions dans un navigateur 
 
 Dans **Intégrations**, choisir le site, puis se connecter à son compte dans Comet et ouvrir un entraînement. **Page actuelle** reprend cet onglet ; **Choisir un parcours** propose les liens/cartes d'entraînement visibles dans l'onglet. Si plusieurs onglets du site sont ouverts, Studio les propose au choix. Les délais minimum/maximum et le passage automatique à la suite se règlent sur le tableau de bord et sont conservés. Les deux connecteurs utilisent les données chargées par le site, sans panneau Assistant ni extension supplémentaire.
 
-Dans le catalogue Voltaire, **Choisir un parcours** permet de sélectionner la révision d’un module terminé quand le site affiche **Réviser** pour un entraînement. Le même sélecteur propose la validation des niveaux lorsqu’elle est identifiée dans le catalogue. Le moteur traite les formats de question reconnus et conserve un rapport s’il doit s’arrêter. Les tests blancs et les évaluations initiales restent à réaliser dans Comet. Le rapport identifie également les parcours hors forfait.
+Dans le catalogue Voltaire, **Choisir un parcours** permet de sélectionner la révision d’un module terminé quand le site affiche **Réviser** pour un entraînement. Le même sélecteur propose la validation des niveaux lorsqu’elle est identifiée dans le catalogue. Le moteur traite les formats de question reconnus et conserve un rapport s’il doit s’arrêter. Le test blanc d’Orthotypographie et les évaluations initiales d’Expression et de Courriel sont proposés dans **Choisir un parcours**. Sélectionner une épreuve chronométrée lance sa tentative. Le moteur s’arrête avec un diagnostic si la question ne correspond pas à un format reconnu. Ces parcours ont été vérifiés avec des données simulées. Le rapport identifie également les parcours hors forfait.
 
-7Speaking prend en charge les quiz d’actualité à choix unique et les textes à compléter. Projet Voltaire prend en charge le repérage de faute, le mot à identifier, les dictées audio à trous et certains tableaux. Une question est comptée après confirmation d’une transition par le site. Les examens TOEIC/TOEFL et les formats inconnus demandent une intervention. Le mode **Toutes les activités** passe aux activités accessibles du catalogue reconnu. Sur ces deux sites, le choix **Durée** sélectionne ce mode et permet de lancer deux sessions indépendantes avec des onglets distincts.
+7Speaking passe « Votre interface d’étude » et le panneau « Quelques précieux conseils » avant d’ouvrir le test de compréhension. Depuis le catalogue, il suit l’aperçu du document sélectionné et les documents ouverts dans un nouvel onglet. Si une commande est déplacée avant le clic, le moteur la relit et vérifie qu’il s’agit de la même commande. Si elle reste bloquée, le rapport indique où reprendre. Les exercices reconnus comprennent les choix uniques, les choix multiples dont la sélection est vérifiable et les réponses à compléter. Projet Voltaire prend en charge le repérage de faute, le mot à identifier, les dictées audio à trous et certains tableaux. Une question est comptée après confirmation d’une transition par le site. Les examens TOEIC/TOEFL et les formats inconnus demandent une intervention. Le mode **Toutes les activités** passe aux activités accessibles du catalogue reconnu. Sur ces deux sites, le choix **Durée** sélectionne ce mode et permet de lancer deux sessions indépendantes avec des onglets distincts.
 
-Les tests de ces nouveaux connecteurs sont locaux et simulés, sans lancement sur les comptes réels. Les détails, limites et références des dépôts étudiés figurent dans [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md). Le bilan de couverture YQuest est dans [docs/PLATFORM-AUDIT.md](docs/PLATFORM-AUDIT.md).
+En complément des simulations, les vérifications Windows sur les comptes autorisés ont couvert l’ouverture de la vidéo de Guzman sur 7Speaking, le test blanc d’Orthotypographie, les évaluations initiales d’Expression et de Courriel ainsi que la validation des niveaux 8 à 10 de Supérieur. Les détails, limites et références figurent dans [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md). Le bilan de couverture YQuest est dans [docs/PLATFORM-AUDIT.md](docs/PLATFORM-AUDIT.md).
 
 - **Pause** : prend effet au prochain point de contrôle. YQuest termine l'activité en cours ; les connecteurs 7Speaking/Voltaire contrôlent aussi la pause entre les actions d'une question.
 - **Reprendre** : continue la même session.
@@ -93,7 +107,7 @@ Les tests de ces nouveaux connecteurs sont locaux et simulés, sans lancement su
 - **Historique** : consultation et export JSON. Les sessions interrompues sont identifiées au lancement suivant.
 - Les raccourcis **Ctrl/⌘ + Entrée** et **Ctrl/⌘ + ,** lancent une session et ouvrent les réglages.
 
-Les données sont placées dans le dossier utilisateur de Comet Studio (accessible depuis les réglages), jamais dans le répertoire d’installation en lecture seule. Chaque session conserve son `session.json`, le rapport détaillé du moteur et ses sauvegardes de code. Les sessions Comet et les mots de passe restent dans le navigateur.
+Le dossier utilisateur de Comet Studio est accessible depuis **Réglages** et reste distinct du dossier d’installation. Chaque session y conserve son `session.json`, son rapport et ses sauvegardes de code. Comet gère les sessions ouvertes dans le navigateur. Les identifiants saisis dans **Comptes** restent dans le fichier `.env` local d’Orbilume. Excluez ce fichier de toute copie destinée à GitHub.
 
 Le mode terminal reste disponible :
 
@@ -163,3 +177,7 @@ Le workflow GitHub Actions valide les pushes sur `main` et les demandes de fusio
 - `npm run check` : contrôle syntaxique des fichiers JavaScript.
 
 Les versions distribuées doivent être testées sur les systèmes correspondants. Voir [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) et [docs/ADAPTERS.md](docs/ADAPTERS.md).
+
+### Mises à jour du dépôt privé
+
+L’installateur Windows utilise les versions publiées dans **GitHub Releases**. Le [guide de publication](docs/PUBLICATION.md) décrit le build Windows, la publication après un push sur `main` et le jeton de lecture à configurer sur le PC.

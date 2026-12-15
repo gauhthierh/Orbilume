@@ -56,11 +56,20 @@ test('rate limiting stops before another login and removes its response listener
   assert.equal(writes,0);assert.equal(removed,true);
 });
 test('the original exercise is restored only after a confirmed login',async()=>{
-  let url='https://user.7speaking.com/quiz/news/42',phase=0;const visits=[];
-  const page={url:()=>url,goto:async next=>{visits.push(next);url=next;}};
-  await ensureAuthenticated(page,'seven',{credentials,wait:async()=>{},read:async()=>phase===2?{kind:'authenticated'}:url.endsWith('/login')?form:{kind:'waiting'},
-    fill:async()=>{phase=1;},click:async()=>{phase=2;url='https://user.7speaking.com/home';}});
-  assert.equal(url,'https://user.7speaking.com/quiz/news/42');assert.deepEqual(visits,['https://user.7speaking.com/login','https://user.7speaking.com/quiz/news/42']);
+  for (const route of ['/quiz/news/42', '/workshop/linguistic-content/grammar/sheet/13', '/professional-survival-kit/46/1/1']) {
+    const original = 'https://user.7speaking.com' + route;
+    let url = original, phase = 0;
+    const visits = [];
+    const page = { url: () => url, goto: async next => { visits.push(next); url = next; } };
+    await ensureAuthenticated(page, 'seven', {
+      credentials, wait: async () => {},
+      read: async () => phase === 2 ? { kind: 'authenticated' } : url.endsWith('/login') ? form : { kind: 'waiting' },
+      fill: async () => { phase = 1; },
+      click: async () => { phase = 2; url = 'https://user.7speaking.com/home'; }
+    });
+    assert.equal(url, original);
+    assert.deepEqual(visits, ['https://user.7speaking.com/login', original]);
+  }
 });
 test('catalog read retries never replay an authentication rejected by HTTP 429',async()=>{
   const {withReadOnlyRetry}=require('../app/adapters/platform-network.cjs');let observer,reads=0,waits=0;

@@ -28,9 +28,11 @@ test('an available release downloads once and only installs after sessions finis
   assert.equal(downloads, 1);
   assert.equal(updater.autoInstallOnAppQuit, false);
   assert.throws(() => updates.install(), /Terminez les sessions/);
+  updates.installWhenIdle();
   assert.equal(installs, 0);
   busy = false;
-  updates.install();
+  updates.installWhenIdle();
+  updates.installWhenIdle();
   assert.equal(installs, 1);
   assert.deepEqual(states, ['checking', 'downloading', 'ready', 'installing']);
 });
@@ -47,4 +49,24 @@ test('a failed check can be retried and an empty feed never starts a download', 
   const updates = createUpdates({ enabled: true, loadUpdater: () => updater, notify() {} });
   assert.equal(await updates.check(), 'error');
   assert.equal(await updates.check(), 'current');
+});
+
+test('private release checks wait for local authentication before loading the updater', async () => {
+  let authenticated = false;
+  let loads = 0;
+  const updater = Object.assign(new EventEmitter(), {
+    async checkForUpdates() { return { isUpdateAvailable: false }; }
+  });
+  const updates = createUpdates({
+    enabled: true,
+    hasAccess: () => authenticated,
+    loadUpdater: () => { loads++; return updater; },
+    notify() {}
+  });
+  assert.equal(await updates.check(), 'authentication-required');
+  assert.equal(loads, 0);
+  authenticated = true;
+  assert.equal(await updates.check(), 'current');
+  assert.equal(loads, 1);
+  assert.equal(updater.logger, null);
 });

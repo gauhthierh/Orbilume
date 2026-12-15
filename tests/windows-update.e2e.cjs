@@ -7,11 +7,24 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { build, Platform, Arch } = require('electron-builder');
 const { _electron: electron } = require('playwright');
 
 const root = path.resolve(__dirname, '..');
+
+async function executableHash(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function verifyInstalledExecutable(installed, built) {
+  const actual = fs.statSync(installed).size;
+  const expected = fs.statSync(built).size;
+  assert.equal(actual, expected, 'Le fichier Electron installé est tronqué. Vérifiez l’espace disponible sur le disque de test.');
+  assert.equal(await executableHash(installed), await executableHash(built), 'Le fichier Electron installé diffère du binaire empaqueté.');
+}
 
 async function run() {
   if (process.platform !== 'win32') throw new Error('Cet essai nécessite Windows.');
@@ -38,7 +51,7 @@ async function run() {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     fs.mkdirSync(source);
-    for (const name of ['app', 'assets', 'package.json', 'package-lock.json', 'script.js', 'startup.js', 'assistant-panel.js', 'AssistantPanel.cs']) {
+    for (const name of ['app', 'assets', 'build', 'package.json', 'package-lock.json', 'script.js', 'startup.js', 'assistant-panel.js', 'AssistantPanel.cs']) {
       fs.cpSync(path.join(root, name), path.join(source, name), { recursive: true });
     }
     // Ce paquet temporaire essaie le flux local dans un profil de test. Le paquet officiel
@@ -49,7 +62,10 @@ async function run() {
     const profileEntry = 'if (process.env.COMET_STUDIO_TEST_DATA) app.setPath';
     assert.ok(mainSource.includes(profileGuard));
     assert.ok(mainSource.includes(profileEntry));
-    const isolatedSource = mainSource.replace(profileEntry, `process.env.COMET_STUDIO_TEST_DATA = ${JSON.stringify(profile)};\n${profileEntry}`);
+    const pollInterval = 'automaticInstall ? 5 * 60 * 1000';
+    assert.ok(mainSource.includes(pollInterval));
+    const isolatedSource = mainSource.replace(pollInterval, 'automaticInstall ? 500')
+      .replace(profileEntry, `process.env.COMET_STUDIO_TEST_DATA = ${JSON.stringify(profile)};\n${profileEntry}`);
     fs.writeFileSync(main, isolatedSource.replace(profileGuard, 'app.isPackaged && Boolean(process.env.COMET_STUDIO_TEST_DATA) &&') + `
 app.once('browser-window-created', (_event, browser) => {
   if (process.argv.includes('--comet-update-e2e-ui')) return;
@@ -63,16 +79,19 @@ app.once('browser-window-created', (_event, browser) => {
 
     const manifestFile = path.join(source, 'package.json');
     const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    const buildConfig = { ...manifest.build };
+    // Le canal de test HTTP doit être indépendant du fournisseur GitHub de production.
+    delete buildConfig.publish;
     const version = manifest.version;
     const nextVersion = version.replace(/\d+$/, patch => String(Number(patch) + 1));
     assert.notEqual(nextVersion, version);
     const buildVersion = async value => {
-      fs.writeFileSync(manifestFile, JSON.stringify({ ...manifest, name: packageName, version: value }));
+      fs.writeFileSync(manifestFile, JSON.stringify({ ...manifest, name: packageName, version: value, build: buildConfig }));
       const output = path.join(scratch, value);
       await build({
         projectDir: source, targets: Platform.WINDOWS.createTarget(['nsis'], Arch.x64), publish: 'never',
         config: {
-          ...manifest.build,
+          ...buildConfig,
           appId: `fr.cometstudio.updatetest.${productName.split(' ').at(-1)}`,
           productName,
           artifactName: 'Comet-Test-${version}.${ext}',
@@ -94,11 +113,17 @@ app.once('browser-window-created', (_event, browser) => {
         files.set('/' + name, path.join(output, name));
       }
     }
-    const environment = { ...process.env, COMET_STUDIO_TEST_DATA: profile };
+    const localData = path.join(scratch, 'local data');
+    fs.mkdirSync(localData);
+    const environment = {
+      ...process.env, COMET_STUDIO_TEST_DATA: profile, LOCALAPPDATA: localData, TEMP: scratch, TMP: scratch
+    };
     // Pour NSIS, /D=... doit rester le dernier argument et ne doit pas être entouré de guillemets.
     execFileSync(installer, ['/S', '/D=' + installation], { argv0: `"${installer}"`, env: environment, timeout: 60000, windowsVerbatimArguments: true });
 
-    const executablePath = path.join(installation, productName + '.exe');
+    const executableName = productName + '.exe';
+    const executablePath = path.join(installation, executableName);
+    await verifyInstalledExecutable(executablePath, path.join(old, 'win-unpacked', executableName));
     const launch = () => electron.launch({ executablePath, args: ['--comet-update-e2e-ui'], env: environment, timeout: 30000 });
     app = await launch();
     const page = await app.firstWindow();
@@ -118,7 +143,6 @@ app.once('browser-window-created', (_event, browser) => {
     await page.waitForFunction(() => document.querySelector('#run-status').textContent === 'En pause');
     await page.locator('.nav-item[data-view="settings"]').click();
     files.set('/latest.yml', latest);
-    await page.locator('#check-updates').click();
     try {
       await page.locator('#install-update').waitFor({ state: 'visible', timeout: 60000 });
     } catch (error) {
@@ -128,11 +152,8 @@ app.once('browser-window-created', (_event, browser) => {
     await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Terminez les sessions'));
     assert.equal(app.process().exitCode, null);
     await page.locator('.nav-item[data-view="dashboard"]').click();
-    await page.locator('#stop').click();
-    await page.waitForFunction(() => document.querySelector('#run-status').textContent === 'Arrêtée');
-    await page.locator('.nav-item[data-view="settings"]').click();
     const exited = once(app.process(), 'exit', { signal: AbortSignal.timeout(60000) });
-    await page.locator('#install-update').click({ noWaitAfter: true }).catch(error => {
+    await page.locator('#stop').click({ noWaitAfter: true }).catch(error => {
       if (!page.isClosed()) throw error;
     });
     await exited;
@@ -146,6 +167,7 @@ app.once('browser-window-created', (_event, browser) => {
       if (Date.now() > deadline) throw new Error('La nouvelle version n’a pas confirmé son redémarrage.');
       await new Promise(resolve => setTimeout(resolve, 500));
     }
+    await verifyInstalledExecutable(executablePath, path.join(next, 'win-unpacked', executableName));
     app = await launch();
     const updatedPage = await app.firstWindow();
     await updatedPage.waitForFunction(value => document.querySelector('#version').textContent === 'v' + value, nextVersion);

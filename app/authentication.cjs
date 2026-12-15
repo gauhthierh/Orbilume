@@ -111,7 +111,7 @@ async function ensureAuthenticated(page,provider,{credentials,diagnostics={},che
   const onResponse=response=>{if(response.status()===429)limited=true;};
   page.on?.('response',onResponse);
   const original=page.url();let restored=false;
-  const resume=trustedUrl(original,provider)&&/\/(?:events|document|quiz|workshop|exercice|entrainement)\//.test(new URL(original).pathname);
+  const resume=trustedUrl(original,provider)&&/\/(?:events|document|quiz|workshop|professional-survival-kit|exercice|entrainement)\//.test(new URL(original).pathname);
   const deadline=Date.now()+timeoutMs;
   try{
     do{

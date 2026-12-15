@@ -2,13 +2,14 @@
 
 ## Dépôt et versions
 
-Le workflow `.github/workflows/build.yml` utilise le propriétaire et le nom du dépôt d’exécution pour configurer le canal GitHub. Un build local peut aussi déduire ce canal du remote Git, même avec `--publish never`. Vérifier `dist/win-unpacked/resources/app-update.yml` pour identifier le canal inscrit dans le paquet Windows. Le contrôle automatique est désactivé quand ce fichier est absent. Le workflow suppose que la branche de distribution s’appelle `main`.
+La configuration de l’installateur Orbilume vise le dépôt privé `gauhthierh/Orbilume`. Le workflow configure le canal à partir du dépôt qui l’exécute. Le manifeste Windows se trouve dans `dist/win-unpacked/resources/app-update.yml`.
 
-1. Valider le contenu à publier et l’identité du propriétaire. La copie de distribution se prépare à partir des sources, avec un historique propre lorsque l’historique d’origine est absent ou contient des données privées.
-2. À chaque distribution, augmenter la version stable dans `package.json` et `package-lock.json`, par exemple via `npm version patch --no-git-tag-version`. La version doit dépasser les versions stables déjà publiées. Les pushes et demandes de fusion lancent les contrôles. Déclencher manuellement le workflow avec l’option de publication pour créer une release.
-3. Le workflow vérifie les sources, Chromium et Electron, puis construit les paquets sur Windows, Linux et macOS. Les contrôles macOS sont exécutés sur deux architectures, et le paquet universel contient les deux. Les builds transmettent les paquets et métadonnées à un seul job de publication.
-4. Le job exige les installateurs et les trois fichiers `latest*.yml`. Il rassemble les fichiers dans une release en brouillon puis la publie comme dernière version stable avec la visibilité du dépôt. Le droit `contents: write` est réservé à ce job.
-5. Si un push a échoué avant publication, corriger la cause et relancer ce workflow, ou démarrer manuellement **Publier la version courante de main si elle est nouvelle**. Si un brouillon existe déjà, examiner son commit et ses fichiers avant de le remplacer ou de le publier.
+1. Copiez le contenu du dossier de sources livré dans votre checkout GitHub, y compris `.github`. Conservez le dossier `.git` de votre checkout. Contrôlez `git status` avant de committer.
+2. Pour publier la version livrée, committez les sources avec la version déjà inscrite dans `package.json` et `package-lock.json`. Pour les versions suivantes, exécutez `npm version patch --no-git-tag-version` avant le commit. La version doit être supérieure à la dernière release stable. Un push qui conserve la version déjà publiée lance les vérifications sans remplacer la release.
+3. Poussez sur `main`. Dans le dépôt privé `gauhthierh/Orbilume`, une nouvelle version déclenche automatiquement la publication Windows après les tests. La variable Actions `ORBILUME_PUBLISH_WINDOWS_ON_PUSH=false` permet de désactiver ce comportement. Pour publier à la demande, déclenchez **Valider et distribuer Orbilume** depuis **Actions** avec **publish** et **windows_only** cochés.
+4. Le workflow publie l’installateur NSIS, sa blockmap et `latest.yml` dans une release privée. Gardez ces fichiers ensemble dans la release GitHub. Le binaire Windows dépasse la limite des fichiers d’un commit Git. Décochez **windows_only** si vous souhaitez une release multiplateforme et disposez des secrets de signature macOS requis.
+
+Pour construire localement sans envoyer d’artefacts, utilisez `npm ci`, puis `npm run build:win -- --publish never`.
 
 ## Signature macOS
 
@@ -26,9 +27,9 @@ Les builds de vérification peuvent produire un paquet macOS ad hoc. Les release
 
 ## Vérifier une montée de version
 
-La commande `npm run test:update:win` construit deux paquets NSIS temporaires et utilise un canal HTTP en boucle locale. Elle vérifie le passage à la version suivante dans une installation isolée et relit les réglages et l’historique. Le test modifie uniquement le code de sa copie temporaire pour autoriser le canal local dans un profil de vérification. Il retire son installation d’essai en fin de parcours.
+La commande `npm run test:update:win` construit deux paquets NSIS temporaires et utilise un canal HTTP en boucle locale. Elle vérifie le passage à la version suivante dans une installation isolée et relit les réglages et l’historique. Le test modifie uniquement le code de sa copie temporaire pour autoriser le canal local dans un profil de vérification. Il retire son installation d’essai en fin de parcours. Si le disque système manque d’espace, définissez `COMET_UPDATE_TMP` sur un dossier d’un disque disposant de plusieurs gigaoctets avant de lancer cet essai.
 
-Le canal GitHub configuré nécessite un mode d’accès authentifié pour une release privée. La construction seule ne fournit aucun identifiant au client installé. Les utilisateurs autorisés peuvent télécharger l’installateur depuis GitHub après connexion.
+Pour le dépôt privé, créez un jeton GitHub à permissions fines limité à Orbilume avec **Contents: Read-only**. Sur le PC qui doit recevoir les mises à jour, enregistrez-le dans la variable d’environnement utilisateur Windows `GH_TOKEN`, puis quittez et relancez complètement Comet Studio. À partir de la version 2.0.5 installée, Orbilume vérifie le canal au démarrage puis toutes les cinq minutes sous Windows. Il télécharge la nouvelle release stable, attend la fin des sessions ouvertes et redémarre pour l’installer. **Réglages → Rechercher une mise à jour** permet de vérifier le canal à la demande. Gardez ce jeton sur le poste client. GitHub Actions utilise son propre jeton temporaire pour publier. Les utilisateurs autorisés peuvent également télécharger l’installateur depuis GitHub après connexion.
 
 Pour valider le canal GitHub, utiliser deux versions successives d’un dépôt de préproduction avec la même identité de signature. Installer la plus ancienne sur le système cible, enregistrer un réglage et créer un rapport de démonstration. Après publication de la suivante, la télécharger depuis les réglages, tenter l’installation pendant une session, puis terminer la session et installer. Vérifier la version, les réglages et le rapport au redémarrage. Sur Linux, tester une AppImage conservée à un emplacement accessible en écriture. Sur macOS, refaire l’essai sur Intel et Apple Silicon.
 

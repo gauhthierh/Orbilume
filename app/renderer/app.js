@@ -58,6 +58,7 @@ const updateMessages = {
   disabled: 'Mises à jour indisponibles pour cette installation.',
   idle: 'Vous pouvez rechercher une nouvelle version.',
   checking: 'Recherche en cours…',
+  'authentication-required': 'Le dépôt privé requiert un jeton GitHub de lecture sur ce PC. Consultez le guide de publication.',
   current: 'Vous utilisez la dernière version disponible.',
   downloading: 'Téléchargement de la mise à jour…',
   ready: 'Mise à jour téléchargée. Terminez les sessions avant de redémarrer.',

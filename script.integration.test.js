@@ -187,8 +187,14 @@ test('Voltaire reports assessment, revision and enrollment states from the modul
       chooseCourse: true,
       choose: choices => {
         assert.deepEqual(choices.map(({ name, level, action }) => [name, level, action]),
-          [['Supérieur', 'Validation', 'Continuer'], ['Excellence', 'Révision', 'Réviser']]);
-        return choices[1];
+          [
+            ['Supérieur', 'Validation', 'Continuer'],
+            ['Orthotypographie', 'Test blanc chronométré', 'Démarrer la tentative'],
+            ['Excellence', 'Révision', 'Réviser'],
+            ['Expression', 'Évaluation initiale chronométrée', 'Démarrer la tentative'],
+            ['Courriel', 'Évaluation initiale chronométrée', 'Démarrer la tentative']
+          ]);
+        return choices.find(choice => choice.name === 'Excellence');
       }
     }, revision);
     assert.equal(revision.selected, 'Orthographe — Excellence');
@@ -405,6 +411,405 @@ test('7Speaking loads the quiz requested after opening its tab instead of waitin
   }finally{await page?.close();await browser.close();}
 });
 
+test('7Speaking dismisses the study introduction, selects multiple answers and submits once', async () => {
+  const { runLearningLoop } = require('./app/adapters/learning.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://user.7speaking.com/document/812');
+    await page.setContent(`<button id="unrelated">Démarrer</button><button class="appBarTabs__testTab">Test de compréhension</button>
+      <section role="dialog"><h2>Votre interface d’étude</h2><p>Le document est à gauche.</p><button>Démarrer</button></section>`);
+    await page.evaluate(() => {
+      window.events = [];
+      document.querySelector('#unrelated').onclick = () => events.push('wrong');
+      document.querySelector('section button').onclick = () => {
+        events.push('intro');
+        document.querySelector('section').remove();
+      };
+      document.querySelector('.appBarTabs__testTab').onclick = () => {
+        if (document.querySelector('section')) { events.push('obscured'); return; }
+        events.push('quiz');
+        history.pushState({}, '', '/quiz/news/812');
+        document.body.innerHTML = '<h2 class="question__title">Choose two</h2><div class="answer-container"><button aria-pressed="false">Alpha</button><button aria-pressed="true">Beta</button><button aria-pressed="false">Gamma</button></div><div class="question__btns__container"><button>Valider</button></div>';
+        for (const choice of document.querySelectorAll('.answer-container button')) {
+          choice.onclick = () => {
+            choice.setAttribute('aria-pressed', String(choice.getAttribute('aria-pressed') !== 'true'));
+            events.push(choice.innerText);
+          };
+        }
+        document.querySelector('.question__btns__container button').onclick = () => {
+          const selected = [...document.querySelectorAll('[aria-pressed="true"]')].map(button => button.innerText);
+          events.push('submit:' + selected.join(','));
+          document.body.innerHTML = '<div class="result-container">Résultats</div>';
+        };
+      };
+    });
+    const report = { exercisesCompleted: 0, actions: [] };
+    const quiz = { questions: { data: [{ id: 8, question: 'Choose two', variant: 'choice', answerOptions: {
+      options: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }, { id: 'g', label: 'Gamma' }],
+      answer: [{ id: 'g' }, { id: 'a' }]
+    } }] } };
+    await runLearningLoop(page, 'seven', { maxUnits: 1 }, report, { wait: async () => {}, fetchQuiz: async () => quiz });
+    assert.equal(report.exercisesCompleted, 1);
+    assert.deepEqual(await page.evaluate(() => events), ['intro', 'quiz', 'Alpha', 'Beta', 'Gamma', 'submit:Alpha,Gamma']);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('7Speaking closes the study tips overlay before using the obscured comprehension tab', async () => {
+  const { runLearningLoop } = require('./app/adapters/learning.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://user.7speaking.com/document/813');
+    await page.setContent(`<button class="appBarTabs__testTab">Test de compréhension</button>
+      <button id="outside">Continuer la lecture</button>
+      <div style="position:fixed;inset:0;background:#0005">
+        <aside style="margin:5rem;background:white">
+          <h2>Quelques précieux conseils</h2>
+          <p>Voici 4 conseils, sous forme de diaporama.</p>
+          <button aria-label="Fermer"><svg width="12" height="12"></svg></button>
+          <button>Suivant</button>
+        </aside>
+      </div>`);
+    await page.evaluate(() => {
+      window.events = [];
+      document.querySelector('#outside').onclick = () => events.push('wrong');
+      document.querySelector('aside button:last-child').onclick = () => events.push('unexpected-next');
+      document.querySelector('aside button').onclick = event => {
+        events.push('close-tips');
+        event.currentTarget.closest('aside').parentElement.remove();
+      };
+      document.querySelector('.appBarTabs__testTab').onclick = () => {
+        events.push('quiz');
+        history.pushState({}, '', '/quiz/news/813');
+        document.body.innerHTML = '<div class="result-container">Résultats</div>';
+      };
+    });
+    const report = { exercisesCompleted: 0, actions: [] };
+    await runLearningLoop(page, 'seven', {}, report, { wait: async () => {}, timeoutMs: 2000 });
+    assert.equal(report.siteCompleted, true);
+    assert.deepEqual(await page.evaluate(() => events), ['close-tips', 'quiz']);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('7Speaking handles the handoff from Démarrer to a guide with Close, Skip and Next', async () => {
+  const { runLearningLoop } = require('./app/adapters/learning.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://user.7speaking.com/document/816');
+    await page.setContent(`<button role="tab">Test de compréhension</button>
+      <section role="dialog"><h2>Votre interface d’étude</h2><button data-action="primary" aria-label="Go to next step">Démarrer</button></section>`);
+    await page.evaluate(() => {
+      window.events = [];
+      document.querySelector('section button').onclick = () => {
+        events.push('start');
+        const panel = document.querySelector('section');
+        panel.innerHTML = '<header><h2>Quelques précieux conseils</h2><button data-action="close">×</button></header><footer><button>Ignorer</button><button>Suivant</button></footer>';
+        const close = panel.querySelector('[data-action=close]');
+        close.disabled = true;
+        setTimeout(() => { close.disabled = false; }, 120);
+        close.onclick = () => { events.push('close'); panel.remove(); };
+        panel.querySelectorAll('footer button').forEach(button => { button.disabled = true; button.onclick = () => events.push('wrong'); });
+      };
+      document.querySelector('[role=tab]').onclick = () => {
+        events.push('quiz');
+        document.body.innerHTML = '<div class="result-container">Résultats</div>';
+      };
+    });
+    const report = { exercisesCompleted: 0, actions: [] };
+    await runLearningLoop(page, 'seven', {}, report, { wait: async () => {}, timeoutMs: 2000 });
+    assert.deepEqual(await page.evaluate(() => events), ['start', 'close', 'quiz']);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('7Speaking opens the selected catalogue preview and continues into an in-place document', async () => {
+  const { prepareLearningNavigation } = require('./app/adapters/learning-navigation.cjs');
+  const { runLearningLoop } = require('./app/adapters/learning.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://user.7speaking.com/home');
+    await page.setContent(`<div class="carousel__items"><div class="MuiButtonBase-root" role="button">Le document choisi Audio 15min</div></div>
+      <button id="outside">Démarrer</button>`);
+    await page.evaluate(() => {
+      window.events = [];
+      document.querySelector('#outside').onclick = () => events.push('wrong');
+      document.querySelector('[role=button]').onclick = () => {
+        events.push('card');
+        const dialog = document.createElement('section');
+        dialog.setAttribute('role', 'dialog');
+        dialog.innerHTML = '<h2>Le document choisi</h2><button disabled>Ouvrir le document</button>';
+        document.body.append(dialog);
+        const open = dialog.querySelector('button');
+        setTimeout(() => { open.disabled = false; }, 120);
+        open.onclick = () => {
+          events.push('preview');
+          dialog.remove();
+          document.body.insertAdjacentHTML('beforeend', '<button role="tab">Test de compréhension</button>');
+          document.querySelector('[role=tab]').onclick = () => {
+            events.push('quiz');
+            document.body.innerHTML = '<div class="result-container">Résultats</div>';
+          };
+        };
+      };
+    });
+    const report = { navigation: {}, exercisesCompleted: 0, actions: [] };
+    await prepareLearningNavigation(page, 'seven', { choose: choices => choices[0] }, report.navigation);
+    assert.equal(report.navigation.status, 'ready');
+    await runLearningLoop(page, 'seven', {}, report, { wait: async () => {} });
+    assert.deepEqual(await page.evaluate(() => events), ['card', 'preview', 'quiz']);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('7Speaking follows the document popup from the selected card without opening it twice', async () => {
+  const { prepareLearningNavigation } = require('./app/adapters/learning-navigation.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://user.7speaking.com/home');
+    await page.setContent('<div class="carousel__items"><div class="MuiButtonBase-root" role="button">Le document choisi Vidéo 15min</div></div>');
+    await page.evaluate(() => {
+      window.opens = 0;
+      document.querySelector('[role=button]').onclick = () => {
+        opens++;
+        window.open('/document/817', '_blank');
+      };
+    });
+    let selectedPage;
+    const diagnostics = {};
+    await prepareLearningNavigation(page, 'seven', {
+      choose: choices => choices[0], onPageChange: popup => { selectedPage = popup; }
+    }, diagnostics);
+    assert.equal(diagnostics.status, 'ready');
+    assert.equal(selectedPage.url(), 'https://user.7speaking.com/document/817');
+    assert.equal(await page.evaluate(() => opens), 1);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('7Speaking recognizes grammar sheets and professional modules without confusing their IDs with a news quiz', async () => {
+  const { prepareLearningNavigation, runLearningLoop } = require('./app/adapters/learning.cjs');
+  const { readLearningPage } = require('./app/adapters/learning-page.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  const host = 'https://user.7speaking.com';
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.route(host + '/**', request => {
+      const route = new URL(request.request().url()).pathname;
+      let body = '<a href="/workshop/linguistic-content/grammar/sheet/13">Grammaire Capacité</a><a href="/professional-survival-kit/46/1/1">Anglais professionnel</a>';
+      if (route.endsWith('/sheet/13')) body = '<main><h1>Fiche de grammaire sur la capacité</h1><p>Can, could et be able to</p></main>';
+      if (route.startsWith('/professional-survival-kit')) body = '<button role="tab">Test de compréhension</button>';
+      return request.fulfill({ contentType: 'text/html; charset=utf-8', body });
+    });
+    const grammar = {};
+    await page.goto(host + '/home');
+    await prepareLearningNavigation(page, 'seven', { choose: choices => choices.find(choice => choice.level === 'Grammaire') }, grammar);
+    assert.equal(grammar.status, 'ready');
+    const sheet = await page.evaluate(readLearningPage, { provider: 'seven' });
+    assert.equal(sheet.kind, 'unsupported');
+    assert.match(sheet.message, /fiche de grammaire/);
+
+    await page.goto(host + '/home');
+    const professional = { navigation: {}, exercisesCompleted: 0, actions: [] };
+    await prepareLearningNavigation(page, 'seven', { choose: choices => choices.find(choice => choice.level === 'Anglais professionnel') }, professional.navigation);
+    assert.equal(professional.navigation.status, 'ready');
+    await page.evaluate(() => {
+      document.querySelector('[role=tab]').onclick = () => {
+        document.body.innerHTML = '<h2 class="question__title">Choose one</h2><div class="answer-container"><button>Alpha</button><button>Beta</button></div><div class="question__btns__container"><button>Valider</button></div>';
+        document.querySelector('h2').__reactFiber$fixture = { memoizedProps: { question: {
+          id: 8, question: 'Choose one', variant: 'choice',
+          answerOptions: { options: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], answer: [{ id: 'a' }] }
+        } } };
+        document.querySelector('.answer-container button').onclick = () => { window.selected = true; };
+        document.querySelector('.question__btns__container button').onclick = () => {
+          if (window.selected) document.body.innerHTML = '<div class="result-container">Résultats</div>';
+        };
+      };
+    });
+    await runLearningLoop(page, 'seven', { maxUnits: 1 }, professional, {
+      wait: async () => {}, fetchQuiz: async () => assert.fail('API actualités interdite pour ce module')
+    });
+    assert.equal(professional.exercisesCompleted, 1);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('7Speaking follows the guide when only Next is available and ignores the reading carousel', async () => {
+  const { runLearningLoop } = require('./app/adapters/learning.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://user.7speaking.com/document/814');
+    await page.setContent(`<button role="tab">Test de compréhension</button><button id="outside">Suivant</button>
+      <section role="dialog" style="position:fixed;inset:30px;background:white">
+        <h2>Quelques précieux conseils</h2><p>Conseil 1</p><button>Suivant</button>
+      </section>`);
+    await page.evaluate(() => {
+      window.events = [];
+      document.querySelector('#outside').onclick = () => events.push('wrong');
+      document.querySelector('section button').onclick = () => {
+        events.push('next-tip');
+        const panel = document.querySelector('section');
+        if (events.length === 2) panel.remove();
+        else panel.querySelector('p').textContent = 'Conseil 2';
+      };
+      document.querySelector('[role=tab]').onclick = () => {
+        events.push('quiz');
+        document.body.innerHTML = '<div class="result-container">Résultats</div>';
+      };
+    });
+    const report = { exercisesCompleted: 0, actions: [] };
+    await runLearningLoop(page, 'seven', {}, report, { wait: async () => {} });
+    assert.equal(report.siteCompleted, true);
+    assert.deepEqual(await page.evaluate(() => events), ['next-tip', 'next-tip', 'quiz']);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('7Speaking reacquires a replaced quiz tab and waits for a partially covered submit button', async () => {
+  const { applyLearningAction } = require('./app/adapters/learning-page.cjs');
+  const { runLearningLoop } = require('./app/adapters/learning.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://user.7speaking.com/document/815');
+    await page.setContent('<button class="appBarTabs__testTab">Test de compréhension</button>');
+    await page.evaluate(() => {
+      window.events = [];
+      window.openQuiz = () => {
+        events.push('quiz');
+        history.pushState({}, '', '/quiz/news/815');
+        document.body.innerHTML = '<h2 class="question__title">Choose one</h2><div class="answer-container"><button>Alpha</button><button>Beta</button></div><div class="question__btns__container"><button disabled style="width:160px;height:60px">Valider</button></div>';
+        const submit = document.querySelector('.question__btns__container button');
+        document.querySelector('.answer-container button').onclick = () => {
+          events.push('answer');
+          setTimeout(() => { submit.disabled = false; }, 250);
+        };
+        submit.onclick = () => {
+          events.push('submit');
+          document.body.innerHTML = '<div class="result-container">Résultats</div>';
+        };
+        const box = submit.getBoundingClientRect();
+        const cover = document.createElement('div');
+        cover.style.cssText = 'position:fixed;z-index:10;background:#333;width:30px;height:60px;top:' + box.top + 'px;left:' + (box.left + 65) + 'px';
+        cover.onclick = () => events.push('wrong-overlay');
+        document.body.append(cover);
+      };
+      document.querySelector('button').onclick = () => events.push('wrong-old-tab');
+    });
+    let replaced = false;
+    const apply = async action => {
+      if (!replaced && action.text === 'Test de compréhension') {
+        replaced = true;
+        await page.evaluate(() => {
+          const tab = document.querySelector('.appBarTabs__testTab');
+          tab.className = '';
+          tab.textContent = 'Autre commande';
+          const replacement = document.createElement('button');
+          replacement.className = 'appBarTabs__testTab';
+          replacement.textContent = 'Test de compréhension';
+          replacement.onclick = openQuiz;
+          tab.after(replacement);
+        });
+      }
+      return applyLearningAction(page, action);
+    };
+    const quiz = { questions: { data: [{ id: 1, question: 'Choose one', variant: 'choice',
+      answerOptions: { options: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], answer: [{ id: 'a' }] } }] } };
+    const report = { exercisesCompleted: 0, actions: [] };
+    await runLearningLoop(page, 'seven', { maxUnits: 1 }, report,
+      { apply, wait: async () => {}, fetchQuiz: async () => quiz });
+    assert.equal(report.exercisesCompleted, 1);
+    assert.deepEqual(await page.evaluate(() => events), ['quiz', 'answer', 'submit']);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('Voltaire completes explicitly selected validations and timed assessments on simulated pages', async () => {
+  const { prepareLearningNavigation } = require('./app/adapters/learning-navigation.cjs');
+  const { runLearningLoop } = require('./app/adapters/learning.cjs');
+  const browser = await connectFixtureBrowser();
+  try {
+    for (const name of ['Supérieur', 'Orthotypographie', 'Expression', 'Courriel']) {
+      const page = await browser.contexts()[0].newPage();
+      try {
+        await page.goto('https://apprentissage.appli3.projet-voltaire.fr/selection-module');
+        await page.setContent(`<section><h2>Orthographe</h2><article><div>Orthotypographie</div><div>100 %</div><div>Test blanc</div><button>Réviser</button></article></section>
+          <section><h2>Expression</h2><article><p>Effectuez l’évaluation initiale avant de commencer l’entraînement.</p><button>Commencer</button></article></section>
+          <section><h2>Courriel</h2><article><p>Effectuez l’évaluation initiale avant de commencer l’entraînement.</p><button>Commencer</button></article></section>
+          <section><h2>Orthographe</h2><article><div>Supérieur</div><div>Validation des niveaux 1 à 4</div><button>Continuer</button></article></section>`);
+        await page.evaluate(() => {
+          window.steps = [];
+          function showExercise(result, mock = false, expression = false) {
+            document.body.innerHTML = '<div tabindex="0">mot</div>';
+            const word = document.querySelector('[tabindex="0"]');
+            word.__reactFiber$fixture = { memoizedProps: { exercise: {
+              id: 1, type: 'click_on_word', sentence: [{ text: 'mot', clue: true }]
+            } } };
+            word.onclick = () => {
+              steps.push('answer');
+              if (mock) {
+                history.pushState({}, '', '/niveaux');
+                document.body.innerHTML = '<h2>Orthotypographie</h2><p>Dernier score : 100 %</p><button>VOIR LE DÉTAIL DE MES TESTS BLANCS</button>';
+              } else if (expression) {
+                history.pushState({}, '', '/selection-module');
+                document.body.innerHTML = '<h2>Expression</h2><article><p>Vocabulaire Niveau 1</p><button>Commencer</button></article>';
+              } else {
+                document.body.innerHTML = '<p>' + result + '</p>';
+              }
+            };
+          }
+          function showPrompt(mock, expression = false) {
+            history.pushState({}, '', mock ? '/entrainement' : '/evaluation');
+            document.body.innerHTML = '<section><p>' + (mock ? 'Souhaitez-vous commencer le test blanc maintenant ?' :
+              'Souhaitez-vous démarrer l’évaluation maintenant ?') + '</p><button>OUI</button></section>';
+            document.querySelector('button').onclick = () => {
+              steps.push('confirmation');
+              showExercise('L’évaluation est terminée.', mock, expression);
+            };
+          }
+          [...document.querySelectorAll('section')].forEach((section, index) => {
+            section.querySelector('button').onclick = () => {
+              steps.push(section.querySelector('h2').innerText);
+              if (index === 3) {
+                history.pushState({}, '', '/niveaux');
+                document.body.innerHTML = '<article><h2>Validation des niveaux 1 à 4</h2><button>Continuer</button></article>';
+                document.querySelector('button').onclick = () => {
+                  steps.push('validation');
+                  history.pushState({}, '', '/exercice');
+                  showExercise('Bilan de la session');
+                };
+                return;
+              }
+              if (index !== 0) { showPrompt(false, index === 1); return; }
+              history.pushState({}, '', '/niveaux');
+              document.body.innerHTML = '<h2>Test blanc</h2><ul><li><div style="cursor:pointer">Test blanc</div></li></ul>';
+              const row = document.querySelector('li div');
+              row.__reactProps$fixture = { onClick: () => {} };
+              row.onclick = () => { steps.push('test blanc'); showPrompt(true); };
+            };
+          });
+        });
+        const report = { navigation: {}, exercisesCompleted: 0, actions: [] };
+        await prepareLearningNavigation(page, 'voltaire', {
+          chooseCourse: true, choose: choices => choices.find(choice => choice.name === name)
+        }, report.navigation);
+        await runLearningLoop(page, 'voltaire', { maxUnits: 1 }, report, { wait: async () => {} });
+        const expected = name === 'Supérieur' ? ['Orthographe', 'validation'] : name === 'Orthotypographie' ?
+          ['Orthographe', 'test blanc', 'confirmation'] : [name, 'confirmation'];
+        assert.deepEqual(await page.evaluate(() => steps), [...expected, 'answer']);
+        assert.equal(report.exercisesCompleted, 1);
+        assert.equal(report.siteCompleted, true);
+      } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+});
+
 test('Voltaire audio dictation fills the explicit correction rather than the misspelled sentence',async()=>{
   const {readLearningPage}=require('./app/adapters/learning-page.cjs');
   const {runLearningLoop}=require('./app/adapters/learning.cjs');const browser=await connectFixtureBrowser();let page;
@@ -587,6 +992,109 @@ test('7Speaking discovers current personal cards and deduplicates carousels befo
     assert.equal(diagnostics.status,'ready');assert.equal(page.url(),'https://user.7speaking.com/document/42');
     const exercise=await page.evaluate(readLearningPage,{provider:'seven'});assert.equal(exercise.kind,'action');assert.equal(exercise.actions[0].text,'Test de compréhension');
   }finally{await page?.close();await browser.close();}
+});
+
+test('7Speaking opens the reachable copy when a clipped carousel contains the same document', async () => {
+  const { readLearningNavigation, prepareLearningNavigation } = require('./app/adapters/learning-navigation.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://user.7speaking.com/home');
+    const label = "Sur l'interview de Guzman par Sean Penn<br>3<br>Vidéo<br>20min";
+    await page.setContent(`<div class="carousel__items" style="width:240px;overflow:clip">
+      <div role="button" class="MuiButtonBase-root" style="margin-left:400px;width:240px" onclick="window.wrong=true">${label}</div>
+      </div><div class="learningSection__scrollableList__content">
+      <div role="button" class="MuiButtonBase-root" onclick="history.pushState({},'', '/document/42')">${label}</div></div>`);
+    const state = await page.evaluate(readLearningNavigation, 'seven');
+    assert.equal(state.choices.length, 1);
+    assert.equal(state.choices[0].index, 1);
+    const diagnostics = {};
+    await prepareLearningNavigation(page, 'seven', {}, diagnostics);
+    assert.equal(diagnostics.status, 'ready');
+    assert.equal(await page.evaluate(() => Boolean(window.wrong)), false);
+    assert.match(page.url(), /\/document\/42$/);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('7Speaking opens an exact video from global search results', async () => {
+  const { prepareLearningNavigation } = require('./app/adapters/learning-navigation.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://user.7speaking.com/search-results');
+    await page.setContent(`<div class="MuiButtonBase-root" role="button" onclick="history.pushState({},'', '/document/11622')">
+      <div class="list__title"><h3>Sur l'interview de Guzman par Sean Penn</h3></div>3 Vidéo 20min</div>`);
+    await prepareLearningNavigation(page, 'seven', {choose: choices => choices.find(choice => /Guzman/.test(choice.title))});
+    assert.match(page.url(), /\/document\/11622$/);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('Voltaire identifies the visible synonym and one explicitly marked email anomaly', async () => {
+  const { readLearningPage } = require('./app/adapters/learning-page.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://apprentissage.appli3.projet-voltaire.fr/evaluation');
+    await page.setContent(`<p>Cliquez sur le mot ou le groupe de mots dont le sens est le plus proche.</p>
+      <b>Adjacent</b><div tabindex="0">Supposé</div><div tabindex="0">Voisin</div>`);
+    await page.evaluate(() => {
+      document.querySelector('[tabindex="0"]').__reactFiber$fixture = {memoizedProps: {exercise: {
+        id: 1, type: 'pick_out_nearest', instructionWord: 'Adjacent', words: [{text: 'Voisin', isAnswer: true}]
+      }}};
+    });
+    const read = () => page.evaluate(readLearningPage, {provider: 'voltaire', timedAssessment: 'initial-assessment'});
+    const vocab = await read();
+    assert.equal(vocab.kind, 'answer');
+    assert.equal(vocab.actions[0].text, 'Voisin');
+    await page.setContent(`<p>Ce courriel professionnel va être envoyé.</p>
+      <span data-testid="span" tabindex="0">Première anomalie</span>
+      <span data-testid="span" tabindex="0">Deuxième anomalie</span><button>Envoyer (il n’y a pas de faute)</button>`);
+    await page.evaluate(() => {
+      document.querySelector('span').__reactFiber$fixture = {memoizedProps: {exercise: {
+        id: 2, type: 'click_on_email', hasMistake: true, emailContent: {body: [
+          {text: 'Première anomalie</b>', mistake: true}, {text: 'Deuxième anomalie', mistake: true}
+        ]}
+      }}};
+    });
+    const email = await read();
+    assert.equal(email.kind, 'answer');
+    assert.equal(email.actions[0].text, 'Première anomalie');
+    await page.setContent(`<p>Ce courriel professionnel va être envoyé.</p>
+      <span data-testid="span" tabindex="0">CC : <span data-testid="span" tabindex="0">_____</span></span>
+      <span data-testid="span" tabindex="0">Objet : <span data-testid="span" tabindex="0">_____</span></span>`);
+    await page.evaluate(() => {
+      document.querySelector('span').__reactFiber$fixture = {memoizedProps: {exercise: {
+        id: 3, type: 'click_on_email', hasMistake: true, emailContent: {header: {object: [{text: '', mistake: true}]}}
+      }}};
+    });
+    const header = await read();
+    assert.equal(header.kind, 'answer');
+    assert.equal(header.actions[0].index, 3);
+    await page.setContent(`<p>Cliquez sur l’anomalie identifiée dans ce message.</p>
+      <div tabindex="0">Le ton est froid.</div><div tabindex="0">Le motif est absent.</div><button disabled>Valider</button>`);
+    await page.evaluate(() => {
+      document.querySelector('[tabindex="0"]').__reactFiber$fixture = {memoizedProps: {exercise: {
+        id: 4, type: 'email_pick_out_one', options: [{text: 'Le motif est absent.', isAnswer: true}]
+      }}};
+    });
+    const emailChoice = await read();
+    assert.equal(emailChoice.kind, 'answer');
+    assert.equal(emailChoice.actions[0].text, 'Le motif est absent.');
+    await page.setContent(`<h2>Carré de choix</h2><p>Vous écrivez à vos partenaires.</p>
+      <div tabindex="0">Salut,</div><div tabindex="0">Bonjour à toutes et à tous,</div>`);
+    await page.evaluate(() => {
+      document.querySelector('[tabindex="0"]').__reactFiber$fixture = {memoizedProps: {exercise: {
+        id: 5, type: 'pick_out_one', sentence: 'Vous écrivez à vos partenaires.',
+        words: [{text: 'Bonjour à toutes et à tous,', isAnswer: true}]
+      }}};
+    });
+    const square = await read();
+    assert.equal(square.kind, 'answer');
+    assert.equal(square.actions[0].text, 'Bonjour à toutes et à tous,');
+  } finally { await page?.close(); await browser.close(); }
 });
 
 test('navigation refuses an external activity link without opening another site',async()=>{

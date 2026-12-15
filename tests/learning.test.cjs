@@ -165,6 +165,7 @@ test('native editing commits the field and the action sends a single browser cli
   const calls=[];
   const el={
     isConnected:true, innerText:'', value:'', disabled:false, readOnly:false,
+    contains:other=>other===el,
     getClientRects:()=>[{}], closest:()=>null, matches:()=>false,
     blur:()=>calls.push('blur'), scrollIntoView:()=>calls.push('scroll'),
     getBoundingClientRect:()=>({left:0,top:0,right:10,bottom:10})
@@ -181,13 +182,15 @@ test('native editing commits the field and the action sends a single browser cli
   };
   await applyLearningAction(page,{type:'fill',selector:'input',index:0,text:'',expectedValue:'',value:'ça'});
   el.innerText='Suivant';
-  const before=globalThis.document;
-  globalThis.document={elementFromPoint:()=>el};
+  const before = { document: globalThis.document, innerWidth: globalThis.innerWidth, innerHeight: globalThis.innerHeight };
+  Object.assign(globalThis, { document: { elementFromPoint: () => el }, innerWidth: 100, innerHeight: 100 });
   try {
     await applyLearningAction(page,{type:'click',selector:'button',index:0,text:'Suivant'});
   } finally {
-    if (before===undefined) delete globalThis.document;
-    else globalThis.document=before;
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
   }
   assert.equal(el.value,'ça');
   assert.deepEqual(calls,['fill','blur','scroll','click']);
@@ -252,6 +255,28 @@ test('7Speaking reacquires the choice if React moves it before the click',async(
   });
   assert.deepEqual(clicked,[{...match,index:1},submit]);
   assert.equal(r.answersConfirmed,1);
+});
+
+test('7Speaking bounds recovery and never retries a submission with uncertain delivery', async () => {
+  const match = { type: 'click', text: 'Good', index: 0 };
+  const submit = { type: 'click', text: 'Valider', submit: true, index: 3 };
+  for (const [code, expectedSubmits, message] of [
+    ['TARGET_NOT_REACHABLE', 2, /« Valider » reste inaccessible/],
+    ['ERR_CONNECTION_CLOSED', 1, /Connexion interrompue/]
+  ]) {
+    const clicked = [];
+    const result = report();
+    await assert.rejects(runLearningLoop({}, 'seven', {}, result, {
+      read: async () => ({ kind: 'answer', key: 'quiz', actions: [match, submit] }),
+      apply: async item => {
+        clicked.push(item.text);
+        if (item.submit) throw Object.assign(new Error('Connexion interrompue'), { code });
+      },
+      wait: async () => {}
+    }), message);
+    assert.deepEqual(clicked, ['Good', ...Array(expectedSubmits).fill('Valider')]);
+    assert.equal(result.exercisesCompleted, 0);
+  }
 });
 
 test('validation follows the relocated button after the field is committed', async () => {
@@ -542,6 +567,35 @@ test('catalog mode does not repeat a submission when the next state cannot be co
     wait: async () => {}
   }), /État non confirmé/);
   assert.equal(row.exercisesCompleted, 0);
+});
+
+test('7Speaking catalogue continues past a timed-out opening without reopening that card', async () => {
+  const page = { url: () => 'https://user.7speaking.com/document/9' };
+  const output = { exercisesCompleted: 0 };
+  let actions = 0;
+  await runLearningActivities(() => page, 'seven', { checkpoint: async () => {} }, output, {
+    openCatalog: async () => {},
+    navigate: async (_page, _provider, options, diagnostics) => {
+      if (++actions === 1) {
+        diagnostics.activityId = 'grammar';
+        diagnostics.selected = 'Grammaire';
+        throw Object.assign(new Error('Ouverture non confirmée'), { code: 'SEVEN_ACTIVITY_OPEN_UNCONFIRMED' });
+      }
+      assert.equal(options.visitedActivities.has('grammar'), true);
+      if (actions === 2) {
+        Object.assign(diagnostics, { activityId: 'clipped', selected: 'Document masqué' });
+        throw Object.assign(new Error('Aucun clic envoyé'), { code: 'SEVEN_ACTIVITY_TARGET_UNREACHABLE' });
+      }
+      assert.equal(options.visitedActivities.has('clipped'), true);
+      if (actions === 3) Object.assign(diagnostics, { activityId: 'news', selected: 'Actualités' });
+    },
+    runActivity: async (_page, _provider, _options, output) => {
+      output.exercisesCompleted++;
+      output.siteCompleted = true;
+    }
+  });
+  assert.deepEqual(output.activities.map(({ title, status }) => [title, status]),
+    [['Grammaire', 'skipped'], ['Document masqué', 'skipped'], ['Actualités', 'completed']]);
 });
 
 test('a waiting catalogue does not clear a pending click when card labels refresh', async t => {

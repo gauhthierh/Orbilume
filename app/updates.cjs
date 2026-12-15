@@ -1,6 +1,6 @@
 'use strict';
 
-function createUpdates({ enabled, loadUpdater, canInstall, notify }) {
+function createUpdates({ enabled, loadUpdater, canInstall, notify, hasAccess = () => true }) {
   let state = enabled ? 'idle' : 'disabled';
   let updater;
   const setState = value => { state = value; notify(value); };
@@ -9,8 +9,13 @@ function createUpdates({ enabled, loadUpdater, canInstall, notify }) {
     if (['disabled', 'checking', 'downloading', 'ready', 'installing'].includes(state)) return state;
     setState('checking');
     try {
+      if (!hasAccess()) {
+        setState('authentication-required');
+        return state;
+      }
       if (!updater) {
         updater = loadUpdater();
+        updater.logger = null;
         updater.autoDownload = false;
         updater.autoInstallOnAppQuit = false;
         updater.allowPrerelease = false;
@@ -45,7 +50,12 @@ function createUpdates({ enabled, loadUpdater, canInstall, notify }) {
     }
   }
 
-  return { check, install, get state() { return state; } };
+  function installWhenIdle() {
+    if (state !== 'ready' || !canInstall()) return;
+    try { install(); } catch { /* Leave the update ready for a later attempt. */ }
+  }
+
+  return { check, install, installWhenIdle, get state() { return state; } };
 }
 
 module.exports = { createUpdates };

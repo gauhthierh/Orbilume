@@ -5,7 +5,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { ensureCometRunning } = require('../../startup');
 const { normalizeCDPUrl } = require('../connection.cjs');
 const { isCancellation } = require('../control.cjs');
-const { readLearningPage, fetchSevenQuiz, applyLearningAction } = require('./learning-page.cjs');
+const { readLearningPage, fetchSevenQuiz, applyLearningAction, isUnsentLearningAction } = require('./learning-page.cjs');
 const {ensureAuthenticated,trustedUrl}=require('../authentication.cjs');
 const {readLearningNavigation,prepareLearningNavigation}=require('./learning-navigation.cjs');
 const SITES = Object.freeze({
@@ -22,11 +22,24 @@ function readConfirmation() {
   return {type:'click',selector,index:matches[0].index,text:matches[0].el.innerText.trim()};
 }
 async function runLearningLoop(page, provider, options, report, dependencies={}) {
+  let assessmentInProgress = false;
   const checkpoint=options.checkpoint||async function(){options.signal?.throwIfAborted();};
   const pause=dependencies.wait||((ms)=>delay(ms,undefined,{signal:options.signal}));
   const read=dependencies.read||(async quiz=>{
     try {
-      return await page.evaluate(readLearningPage,{provider,quiz});
+      const { timedAssessment, module } = report.navigation || {};
+      if (provider === 'voltaire' && assessmentInProgress && timedAssessment === 'initial-assessment' &&
+          module?.name && /\/selection-module(?:\/|$)/.test(new URL(page.url()).pathname)) {
+        const catalog = await page.evaluate(readLearningNavigation, {provider, includeValidation:true});
+        const section = catalog.modules?.filter(item => item.section === module.name) || [];
+        if (section.some(item => ['ready', 'completed'].includes(item.status)) &&
+            !section.some(item => item.assessmentType === 'initial-assessment')) {
+          return {kind:'done', key:'initial-assessment-completed:' + module.name};
+        }
+      }
+      return await page.evaluate(readLearningPage, {
+        provider, quiz, timedAssessment, assessmentInProgress
+      });
     } catch (error) {
       if (!/Execution context was destroyed|Cannot find context with specified id|because of a navigation/i.test(error.message)) throw error;
       return { kind:'waiting', message:'Chargement de la page après la navigation.' };
@@ -49,7 +62,7 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
     return names?{title,name:names.at(-1),section:names.length>1?names[0]:''}:null;
   };
   const reopenLevel=dependencies.reopenLevel||(!dependencies.read&&provider==='voltaire' ? async()=>{
-    if (report.navigation?.assessment) {
+    if (report.navigation?.assessment || report.navigation?.timedAssessment || /\/evaluation(?:\/|$)/.test(new URL(page.url()).pathname)) {
       throw new Error('Transition de l’évaluation non confirmée. Reprenez la tentative en cours dans Comet.');
     }
     const resumeModule=currentModule();
@@ -80,7 +93,7 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
     options.onProgress?.({phase:'navigation',message,exercisesCompleted:report.exercisesCompleted});
     return true;
   };
-  for(;;) {
+  learning: for(;;) {
     await checkpoint();
     if(!dependencies.read&&!matchesSite(page.url(),provider))throw new Error('La page a quitté le site sélectionné. Session arrêtée.');
     let quizId;try{quizId=new URL(page.url()).pathname.match(/^\/(?:document|quiz\/news)\/(\d+)/)?.[1];}catch{}
@@ -146,6 +159,7 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
     attempted.add(state.key);
     options.onProgress?.({phase:'assistant',message:state.kind==='answer'?'Traitement de la question…':'Passage à l’étape suivante…',exercisesCompleted:report.exercisesCompleted});
     let clicked = false;
+    let applied = false;
     let validated = false;
     const planned = fresh.actions;
     for (const action of planned) {
@@ -171,18 +185,65 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
         if (!target) continue;
         if (target.value !== action.value) throw new Error('La réponse attendue a changé pendant la saisie.');
       } else if (action.submit) {
-        if (current.actions.some(item => item.type === 'fill')) {
-          throw new Error('Un champ a changé après la saisie. Validation annulée.');
+        if (current.actions.some(item => item.type === 'fill' || item.selectionId != null)) {
+          throw new Error('La réponse affichée a changé. Validation annulée.');
         }
         target = current.actions.find(item => item.submit);
         if (!target) break;
       } else if (provider==='seven' && action.type==='click') {
         // React may replace or reorder the controls between the two reads.
-        const clicks=current.actions.filter(item=>item.type==='click'&&!item.submit);
-        if (clicks.length!==1) break;
-        target=clicks[0];
+        if (action.selectionId != null) {
+          target = current.actions.find(item => item.selectionId === action.selectionId);
+          if (!target) continue;
+          if (target.selected !== action.selected) throw new Error('Le choix 7Speaking attendu a changé.');
+        } else {
+          const clicks = current.actions.filter(item => item.type === 'click' && !item.submit);
+          if (clicks.length !== 1) break;
+          target = clicks[0];
+        }
       }
-      await apply(target);
+      try {
+        await apply(target);
+      } catch (error) {
+        if ((provider !== 'seven' && !report.navigation?.timedAssessment) || !isUnsentLearningAction(error)) throw error;
+        const site = SITES[provider].name;
+        await checkpoint();
+        const refreshed = await read(cache.get(quizId)||null);
+        if (refreshed.kind === 'blocked' || refreshed.kind === 'unsupported') throw new Error(refreshed.message);
+        if (refreshed.key !== state.key || refreshed.kind !== state.kind) {
+          if (!applied && Date.now() - lastProgress < timeout) {
+            attempted.delete(state.key);
+            continue learning;
+          }
+          throw new Error(site + ' a changé d’écran avant l’action attendue. Reprenez la page affichée.', { cause: error });
+        }
+        const sameControl = candidate => ['type', 'text', 'submit', 'field', 'value', 'valueAttribute', 'selectionId',
+          'selected', 'previousSelection', 'contextText', 'ariaLabel', 'targetTitle', 'dataAction'].every(key => candidate[key] === target[key]);
+        const candidates = refreshed.actions.filter(sameControl);
+        const label = target.ariaLabel || target.targetTitle || target.text || 'commande affichée';
+        if (candidates.length !== 1 || target.submit && refreshed.actions.some(item => item.type === 'fill' || item.selectionId != null)) {
+          throw new Error('La commande « ' + label + ' » a changé dans ' + site + '. Reprenez la page affichée.', { cause: error });
+        }
+        target = candidates[0];
+        await apply(target).catch(secondError => {
+          if (!isUnsentLearningAction(secondError)) throw secondError;
+          throw new Error('La commande « ' + label + ' » reste inaccessible dans ' + site + '. Vérifiez la page affichée et reprenez.', { cause: secondError });
+        });
+      }
+      applied = true;
+      if (target.selectionId != null) {
+        const deadline = Date.now() + timeout;
+        for (;;) {
+          await checkpoint();
+          const selected = await read(cache.get(quizId)||null);
+          if (selected.key === state.key && selected.kind === 'answer' &&
+            !selected.actions.some(item => item.selectionId === target.selectionId)) break;
+          if (!['waiting', 'answer'].includes(selected.kind) || Date.now() >= deadline) {
+            throw new Error('Le changement de sélection 7Speaking n’a pas été confirmé.');
+          }
+          await pause(100);
+        }
+      }
       if (target.type === 'click') {
         clicked = true;
         validated ||= target.submit || /^(valider(?: la réponse)?|validate|check|submit)$/i.test(target.text);
@@ -193,7 +254,10 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
       if (Date.now()-lastProgress>timeout) throw new Error('La question a changé avant la validation.');
       continue;
     }
-    if (state.kind==='answer') pending={key:state.key,validated};
+    if (state.kind==='answer') {
+      pending={key:state.key,validated};
+      assessmentInProgress ||= Boolean(report.navigation?.timedAssessment);
+    }
     report.actions.push({type:state.kind,number:transitions});lastProgress=Date.now();
     // Await an observable question/phase change before continuing.
     let changed=false;
@@ -253,7 +317,15 @@ async function runLearningActivities(getPage, provider, options, report, { openC
     delete report.siteCompleted;
     delete report.stopReason;
     delete report.stoppedAtTransition;
-    await navigate(getPage(), provider, { ...options, visitedActivities }, navigation);
+    try {
+      await navigate(getPage(), provider, { ...options, visitedActivities }, navigation);
+    } catch (error) {
+      if (provider !== 'seven' || !['SEVEN_ACTIVITY_OPEN_UNCONFIRMED', 'SEVEN_ACTIVITY_TARGET_UNREACHABLE'].includes(error.code) || !navigation.activityId) throw error;
+      visitedActivities.add(navigation.activityId);
+      report.activities.push({ title: navigation.selected, status: 'skipped', exercisesCompleted: 0, reason: error.message });
+      options.onProgress?.({ phase: 'navigation', message: 'Activité passée · ' + navigation.selected + ' · ' + error.message });
+      continue;
+    }
     if (!navigation.activityId) {
       report.stopReason = navigation.reason;
       if (navigation.message) options.onProgress?.({ phase: 'navigation', message: navigation.message });
@@ -371,7 +443,7 @@ async function run(provider,options={}) {
       return report;
     }
     const route=new URL(page.url()).pathname;
-    const active=provider==='seven'?/^\/(?:document|quiz\/news)\/\d+/.test(route):/\/(?:exercice|entrainement|evaluation)(?:\/|$)/.test(route);
+    const active=provider==='seven'?/^\/(?:document|quiz\/news|professional-survival-kit|workshop\/linguistic-content\/grammar\/sheet)\/\d+(?:\/|$)/.test(route):/\/(?:exercice|entrainement|evaluation)(?:\/|$)/.test(route);
     if(options.chooseCourse||!active){
       if(active&&options.chooseCourse){
         const catalog=provider==='seven'?site.home:new URL('/selection-module',page.url()).href;
@@ -381,7 +453,7 @@ async function run(provider,options={}) {
         options.onProgress?.({phase:'connection',message:'La connexion 7Speaking a expiré pendant l’ouverture de l’activité. Reconnexion…'});
         await authenticate(report.authenticationRecovery={});
       }:undefined;
-      await prepareLearningNavigation(page,provider,{...options,checkpoint,reauthenticate},report.navigation={});
+      await prepareLearningNavigation(page,provider,{...options,checkpoint,reauthenticate,onPageChange},report.navigation={});
     }
     function onPageChange(nextPage) {
       if(nextPage===page)return;

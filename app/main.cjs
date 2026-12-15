@@ -18,8 +18,14 @@ let closing = false;
 let settings;
 let openingBrowser = false;
 let preparingLearningBrowser;
+let fileDialogs = 0;
 let updates;
 const entry = path.join(__dirname, 'renderer', 'index.html');
+async function showFileDialog(method, options) {
+  fileDialogs++;
+  try { return await dialog[method](window, options); }
+  finally { fileDialogs--; }
+}
 function startupFailed(error) {
   console.error('Échec du démarrage :', error);
   try {
@@ -57,15 +63,26 @@ else {
     const directory = app.getPath('userData');
     settings = readSettings(directory);
     sessions = new Sessions(directory, (filename, options) => utilityProcess.fork(filename, [], { ...options, stdio: 'pipe', serviceName: 'Comet Automation' }));
+    const updateConfig = path.join(process.resourcesPath || '', 'app-update.yml');
+    const automaticInstall = process.platform === 'win32';
     updates = createUpdates({
       enabled: app.isPackaged && !process.env.COMET_STUDIO_TEST_DATA &&
         (process.platform !== 'linux' || Boolean(process.env.APPIMAGE)) &&
-        fs.existsSync(path.join(process.resourcesPath, 'app-update.yml')),
+        fs.existsSync(updateConfig),
+      hasAccess: () => {
+        if (process.env.GH_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim()) return true;
+        const config = fs.readFileSync(updateConfig, 'utf8');
+        return !(/^provider: github\s*$/m.test(config) && /^private: true\s*$/m.test(config));
+      },
       loadUpdater: () => require('electron-updater').autoUpdater,
-      canInstall: () => !sessions.busy && !openingBrowser && !preparingLearningBrowser && !closing,
+      canInstall: () => Boolean(window && !window.isDestroyed()) && !sessions.busy &&
+        !openingBrowser && !preparingLearningBrowser && !fileDialogs && !closing,
       notify: state => { if (window && !window.isDestroyed()) window.webContents.send('comet:update', state); }
     });
-    sessions.on('change', () => { if (window && !window.isDestroyed()) window.webContents.send('comet:change', sessions.state()); });
+    sessions.on('change', () => {
+      if (window && !window.isDestroyed()) window.webContents.send('comet:change', sessions.state());
+      if (automaticInstall && !sessions.busy && updates.state === 'ready') setImmediate(updates.installWhenIdle);
+    });
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
       { label: 'Édition', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
@@ -92,7 +109,7 @@ else {
             break;
           case 'browse': {
             if (!['executable', 'userDataDir', 'gofmt'].includes(payload?.kind)) throw new Error('Sélection invalide.');
-            const result = await dialog.showOpenDialog(window, { title: payload.kind === 'userDataDir' ? 'Choisir un profil de navigateur' : 'Choisir un exécutable', properties: payload.kind === 'userDataDir' ? ['openDirectory'] : ['openFile', 'treatPackageAsDirectory'] });
+            const result = await showFileDialog('showOpenDialog', { title: payload.kind === 'userDataDir' ? 'Choisir un profil de navigateur' : 'Choisir un exécutable', properties: payload.kind === 'userDataDir' ? ['openDirectory'] : ['openFile', 'treatPackageAsDirectory'] });
             value = result.canceled ? null : result.filePaths[0]; break;
           }
           case 'start': {
@@ -112,7 +129,7 @@ else {
           case 'report': value = sessions.read(payload?.id); break;
           case 'export': {
             const report = sessions.read(payload?.id);
-            const result = await dialog.showSaveDialog(window, { title: 'Exporter le rapport', defaultPath: `Comet-session-${report.id.slice(0, 8)}.json`, filters: [{ name: 'Rapport JSON', extensions: ['json'] }] });
+            const result = await showFileDialog('showSaveDialog', { title: 'Exporter le rapport', defaultPath: `Comet-session-${report.id.slice(0, 8)}.json`, filters: [{ name: 'Rapport JSON', extensions: ['json'] }] });
             if (!result.canceled) fs.writeFileSync(result.filePath, JSON.stringify(report, null, 2) + '\n');
             value = !result.canceled; break;
           }
@@ -124,8 +141,12 @@ else {
     });
     await createWindow();
     if (updates.state !== 'disabled') {
-      setTimeout(() => void updates.check(), 5000).unref();
-      setInterval(() => void updates.check(), 4 * 60 * 60 * 1000).unref();
+      const checkForRelease = async () => {
+        await updates.check();
+        if (automaticInstall) updates.installWhenIdle();
+      };
+      setTimeout(checkForRelease, 5000).unref();
+      setInterval(checkForRelease, automaticInstall ? 5 * 60 * 1000 : 4 * 60 * 60 * 1000).unref();
     }
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) void createWindow().catch(startupFailed); });
   }).catch(startupFailed);
