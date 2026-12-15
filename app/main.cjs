@@ -11,6 +11,7 @@ const { createUpdates } = require('./updates.cjs');
 const {credentialStatus,saveCredentials,deleteCredentials}=require('./credentials.cjs');
 // Répertoire isolé pour les tests, jamais utilisé pour les sessions utilisateur.
 if (process.env.COMET_STUDIO_TEST_DATA) app.setPath('userData', process.env.COMET_STUDIO_TEST_DATA);
+// Preserve the existing Electron profile path for installed versions.
 app.setName('Comet Studio');
 let window;
 let sessions;
@@ -29,14 +30,14 @@ async function showFileDialog(method, options) {
 function startupFailed(error) {
   console.error('Échec du démarrage :', error);
   try {
-    dialog.showErrorBox('Comet Studio : démarrage impossible',
+    dialog.showErrorBox('Orbilume : démarrage impossible',
       'Vérifiez que le dossier de données est accessible en écriture.\n\n' + error.message);
   } finally {
     app.exit(1);
   }
 }
 async function createWindow() {
-  window = new BrowserWindow({ width: 1390, height: 930, minWidth: 900, minHeight: 680, backgroundColor: '#0d1118', title: 'Comet Studio', icon: path.join(__dirname, '../assets/icon.png'), show: false, autoHideMenuBar: true,
+  window = new BrowserWindow({ width: 1390, height: 930, minWidth: 900, minHeight: 680, backgroundColor: '#0d1118', title: 'Orbilume', icon: path.join(__dirname, '../assets/icon.png'), show: false, autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
@@ -120,7 +121,7 @@ else {
               preparingSessionBrowser ??= openBrowser(payload.settings, adapterId).finally(() => { preparingSessionBrowser = null; });
               await preparingSessionBrowser;
             }
-            if (closing || window.isDestroyed() || updates.state === 'installing') throw new Error('Comet Studio est en cours de fermeture.');
+            if (closing || window.isDestroyed() || updates.state === 'installing') throw new Error('Orbilume est en cours de fermeture.');
             value = sessions.start(adapterId, payload?.settings);
             break;
           }

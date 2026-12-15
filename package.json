@@ -1,6 +1,6 @@
 {
   "name": "comet-studio",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "private": true,
   "main": "app/main.cjs",
   "scripts": {
@@ -65,13 +65,17 @@
         "zip"
       ],
       "icon": "assets/icon.png",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "executableName": "Orbilume"
     },
     "nsis": {
       "oneClick": false,
       "include": "build/installer.nsh",
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
+      "createDesktopShortcut": true,
+      "artifactName": "Orbilume-Setup-${version}-${arch}.${ext}",
+      "shortcutName": "Orbilume",
+      "uninstallDisplayName": "Orbilume ${version}"
     },
     "mac": {
       "target": [

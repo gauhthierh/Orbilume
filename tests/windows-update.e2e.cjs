@@ -94,9 +94,10 @@ app.once('browser-window-created', (_event, browser) => {
           ...buildConfig,
           appId: `fr.cometstudio.updatetest.${productName.split(' ').at(-1)}`,
           productName,
-          artifactName: 'Comet-Test-${version}.${ext}',
+          win: { ...buildConfig.win, executableName: value === version ? productName : 'Orbilume Update Test' },
           directories: { output },
-          nsis: { ...manifest.build.nsis, runAfterFinish: false, createDesktopShortcut: false, createStartMenuShortcut: false },
+          nsis: { ...manifest.build.nsis, artifactName: 'Comet-Test-${version}.${ext}',
+            runAfterFinish: false, createDesktopShortcut: false, createStartMenuShortcut: false },
           publish: { provider: 'generic', url: `http://127.0.0.1:${server.address().port}/` }
         }
       });
@@ -124,7 +125,7 @@ app.once('browser-window-created', (_event, browser) => {
     const executableName = productName + '.exe';
     const executablePath = path.join(installation, executableName);
     await verifyInstalledExecutable(executablePath, path.join(old, 'win-unpacked', executableName));
-    const launch = () => electron.launch({ executablePath, args: ['--comet-update-e2e-ui'], env: environment, timeout: 30000 });
+    const launch = (target = executablePath) => electron.launch({ executablePath: target, args: ['--comet-update-e2e-ui'], env: environment, timeout: 30000 });
     app = await launch();
     const page = await app.firstWindow();
     await page.waitForFunction(value => document.querySelector('#version').textContent === 'v' + value, version);
@@ -167,8 +168,11 @@ app.once('browser-window-created', (_event, browser) => {
       if (Date.now() > deadline) throw new Error('La nouvelle version n’a pas confirmé son redémarrage.');
       await new Promise(resolve => setTimeout(resolve, 500));
     }
-    await verifyInstalledExecutable(executablePath, path.join(next, 'win-unpacked', executableName));
-    app = await launch();
+    const renamed = 'Orbilume Update Test.exe';
+    const updatedExecutable = path.join(installation, renamed);
+    await verifyInstalledExecutable(updatedExecutable, path.join(next, 'win-unpacked', renamed));
+    assert.equal(fs.existsSync(executablePath), false, 'L’ancien exécutable doit être remplacé.');
+    app = await launch(updatedExecutable);
     const updatedPage = await app.firstWindow();
     await updatedPage.waitForFunction(value => document.querySelector('#version').textContent === 'v' + value, nextVersion);
     await updatedPage.locator('.nav-item[data-view="settings"]').click();

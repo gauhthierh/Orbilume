@@ -167,7 +167,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$TARGET" in
-            win) COMET_TEST_EXECUTABLE="$PWD/dist/win-unpacked/Comet Studio.exe" npm run test:desktop ;;
+            win) COMET_TEST_EXECUTABLE="$PWD/dist/win-unpacked/Orbilume.exe" npm run test:desktop ;;
             linux) COMET_TEST_EXECUTABLE="$PWD/dist/linux-unpacked/comet-studio" xvfb-run -a npm run test:desktop ;;
             mac) COMET_TEST_EXECUTABLE="$PWD/dist/mac-universal/Comet Studio.app/Contents/MacOS/Comet Studio" npm run test:desktop ;;
           esac
@@ -203,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s failglob
-          win=(release/release-win/*-win-x64.exe)
+          win=(release/release-win/Orbilume-Setup-*-x64.exe)
           grep -Fx "version: $VERSION" release/release-win/latest.yml
           test -s "${win[0]}.blockmap"
           if [[ "$WINDOWS_ONLY" != true ]]; then

@@ -1,3 +1,7 @@
+!macro customHeader
+  Caption "Installation d’Orbilume"
+!macroend
+
 !macro customInstall
   ; Leave existing browsers alone and keep unattended updates non-interactive.
   ${If} ${isUpdated}
