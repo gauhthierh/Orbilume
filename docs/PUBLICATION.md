@@ -4,10 +4,12 @@
 
 La configuration de l’installateur Orbilume vise le dépôt privé `gauhthierh/Orbilume`. Le workflow configure le canal à partir du dépôt qui l’exécute. Le manifeste Windows se trouve dans `dist/win-unpacked/resources/app-update.yml`.
 
-1. Copiez le contenu du dossier de sources livré dans votre checkout GitHub, y compris `.github`. Conservez le dossier `.git` de votre checkout. Contrôlez `git status` avant de committer.
+1. Ouvrez la racine du checkout GitHub, où se trouvent `package.json` et `.github`. Contrôlez `git status` avant de committer.
 2. Pour publier la version livrée, committez les sources avec la version déjà inscrite dans `package.json` et `package-lock.json`. Pour les versions suivantes, exécutez `npm version patch --no-git-tag-version` avant le commit. La version doit être supérieure à la dernière release stable. Un push qui conserve la version déjà publiée lance les vérifications sans remplacer la release.
-3. Poussez sur `main`. Dans le dépôt privé `gauhthierh/Orbilume`, une nouvelle version déclenche automatiquement la publication Windows après les tests. La variable Actions `ORBILUME_PUBLISH_WINDOWS_ON_PUSH=false` permet de désactiver ce comportement. Pour publier à la demande, déclenchez **Valider et distribuer Orbilume** depuis **Actions** avec **publish** et **windows_only** cochés.
+3. Poussez les sources sur `main`, puis créez la release GitHub avec le tag `v0.9.0` pour cette livraison. Joignez le `.exe`, sa `.blockmap` et `latest.yml` depuis `Release-Windows`. Pour la publication par GitHub Actions, déclenchez **Valider et distribuer Orbilume** avec **publish** et **windows_only** cochés. La variable Actions `ORBILUME_PUBLISH_WINDOWS_ON_PUSH=true` active la publication Windows automatique lors d’un push qui incrémente la version.
 4. Le workflow publie l’installateur NSIS, sa blockmap et `latest.yml` dans une release privée. Gardez ces fichiers ensemble dans la release GitHub. Le binaire Windows dépasse la limite des fichiers d’un commit Git. Décochez **windows_only** si vous souhaitez une release multiplateforme et disposez des secrets de signature macOS requis.
+
+Les installations 2.x ne téléchargent pas automatiquement une version 0.x. Installez manuellement l’installateur 0.x pour rejoindre cette série. L’identité de l’application et le dossier de données sont conservés. Une fois sur la série 0.x, les mises à jour suivantes reprennent normalement.
 
 Pour construire localement sans envoyer d’artefacts, utilisez `npm ci`, puis `npm run build:win -- --publish never`.
 

@@ -17,7 +17,7 @@ let sessions;
 let closing = false;
 let settings;
 let openingBrowser = false;
-let preparingLearningBrowser;
+let preparingSessionBrowser;
 let fileDialogs = 0;
 let updates;
 const entry = path.join(__dirname, 'renderer', 'index.html');
@@ -76,7 +76,7 @@ else {
       },
       loadUpdater: () => require('electron-updater').autoUpdater,
       canInstall: () => Boolean(window && !window.isDestroyed()) && !sessions.busy &&
-        !openingBrowser && !preparingLearningBrowser && !fileDialogs && !closing,
+        !openingBrowser && !preparingSessionBrowser && !fileDialogs && !closing,
       notify: state => { if (window && !window.isDestroyed()) window.webContents.send('comet:update', state); }
     });
     sessions.on('change', () => {
@@ -103,7 +103,7 @@ else {
           case 'diagnose': value = await diagnose(settings); break;
           case 'openBrowser':
             if (updates.state === 'installing') throw new Error('Une mise à jour est en cours d’installation.');
-            if (sessions.busy || openingBrowser || preparingLearningBrowser) throw new Error('Une connexion au navigateur est déjà en cours.');
+            if (sessions.busy || openingBrowser || preparingSessionBrowser) throw new Error('Une connexion au navigateur est déjà en cours.');
             openingBrowser = true;
             try { value = await openBrowser(settings,payload?.adapterId); } finally { openingBrowser = false; }
             break;
@@ -116,9 +116,9 @@ else {
             if (updates.state === 'installing') throw new Error('Une mise à jour est en cours d’installation.');
             if (openingBrowser) throw new Error('Attendez la connexion au navigateur.');
             const adapterId = payload?.adapterId;
-            if (['seven', 'voltaire'].includes(adapterId) && !sessions.busy) {
-              preparingLearningBrowser ??= openBrowser(payload.settings, adapterId).finally(() => { preparingLearningBrowser = null; });
-              await preparingLearningBrowser;
+            if (['yquest', 'seven', 'voltaire'].includes(adapterId)) {
+              preparingSessionBrowser ??= openBrowser(payload.settings, adapterId).finally(() => { preparingSessionBrowser = null; });
+              await preparingSessionBrowser;
             }
             if (closing || window.isDestroyed() || updates.state === 'installing') throw new Error('Comet Studio est en cours de fermeture.');
             value = sessions.start(adapterId, payload?.settings);

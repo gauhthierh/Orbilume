@@ -65,11 +65,8 @@ class Sessions extends EventEmitter {
     const config = validateSettings(settings);
     const active = [...this.runs.values()].filter(run => run.child);
     if (active.some(run => run.row.adapterId === adapterId)) throw new Error('Une session est déjà en cours pour cette intégration.');
-    if (adapterId !== 'demo' && active.some(run => run.row.adapterId !== 'demo' && (adapterId === 'yquest' || run.row.adapterId === 'yquest'))) {
-      throw new Error('YQuest utilise le panneau Assistant et doit lancer sa session séparément.');
-    }
-    if (config.startMode === 'all' && !['seven', 'voltaire'].includes(adapterId)) {
-      throw new Error('Le mode Toutes les activités est disponible sur 7Speaking et Projet Voltaire.');
+    if (config.startMode === 'all' && adapterId === 'demo') {
+      throw new Error('Choisissez une intégration en ligne pour le mode Toutes les activités.');
     }
     if (config.startMode === 'all') config.learningAutoNext = true;
     const id = randomUUID();

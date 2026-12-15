@@ -9,10 +9,9 @@
   IfFileExists "$LOCALAPPDATA\Programs\Comet\Application\comet.exe" orbilume_comet_done
 
   IfFileExists "$LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" 0 orbilume_comet_help
-  MessageBox MB_YESNO|MB_ICONQUESTION "Orbilume utilise le navigateur Comet pour les sessions en ligne.$\r$\n$\r$\nInstaller Comet de Perplexity avec le Gestionnaire de paquets Windows ?" IDNO orbilume_comet_done
-  DetailPrint "Installation de Comet via WinGet…"
+  DetailPrint "Téléchargement et installation du navigateur Comet de Perplexity via WinGet…"
   ClearErrors
-  ExecWait '"$LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" install --id Perplexity.Comet --exact --source winget --no-upgrade --accept-source-agreements' $0
+  ExecWait '"$LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" install --id Perplexity.Comet --exact --source winget --no-upgrade --interactive --accept-source-agreements' $0
   IfErrors orbilume_comet_help
   StrCmp $0 0 orbilume_comet_done
   DetailPrint "WinGet a quitté avec le code $0."

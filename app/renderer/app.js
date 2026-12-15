@@ -36,7 +36,7 @@ let session = null;
 let sessions = [];
 let activeAdapters = [];
 let followedId;
-const directAdapters = new Set(['seven', 'voltaire']);
+const catalogueAdapters = new Set(['yquest', 'seven', 'voltaire']);
 let busy = false;
 let history = [];
 let view = 'dashboard';
@@ -82,9 +82,9 @@ function navigate(next) {
 $$('[data-view]').forEach(button => button.addEventListener('click', () => navigate(button.dataset.view)));
 $('.brand').addEventListener('click', event => { event.preventDefault(); navigate('dashboard'); });
 function setMode(mode) {
-  const direct = directAdapters.has($('#adapter').value);
-  if (!direct && mode === 'all') mode = 'resume';
-  $('[data-mode="all"]').classList.toggle('hidden', !direct);
+  const catalogue = catalogueAdapters.has($('#adapter').value);
+  if (!catalogue && mode === 'all') mode = 'resume';
+  $('[data-mode="all"]').classList.toggle('hidden', !catalogue);
   startMode = mode;
   if (mode === 'all' && $('#limit').value !== 'duration') $('#limit').value = '0';
   $$('[data-mode]').forEach(button => { button.classList.toggle('selected',button.dataset.mode===mode); button.setAttribute('aria-pressed',String(button.dataset.mode===mode)); });
@@ -92,7 +92,8 @@ function setMode(mode) {
   const id=$('#adapter').value;
   if (id === 'demo') $('#start-hint').textContent = 'Simulation locale. Aucune interaction avec un site réel.';
   if (['seven','voltaire'].includes(id)) $('#start-hint').textContent = mode==='resume' ? 'Reprend l’entraînement déjà ouvert dans Comet.' : 'Propose les activités visibles dans l’onglet du site. Ouvrez sa liste d’entraînements avant le lancement.';
-  if (mode === 'all') $('#start-hint').textContent = 'Parcourt automatiquement les activités accessibles du catalogue.';
+  if (mode === 'all') $('#start-hint').textContent = id === 'yquest' ?
+    'Enchaîne les parcours auxquels vous êtes déjà inscrit dans YQuest.' : 'Parcourt automatiquement les activités accessibles du catalogue.';
   $('#learning-next').disabled = launchPending || mode === 'all';
 }
 $$('[data-mode]').forEach(button => button.addEventListener('click', () => setMode(button.dataset.mode)));
@@ -103,7 +104,7 @@ $('#adapter').addEventListener('change', () => {
   $('#site-symbol').textContent = {demo:'D',yquest:'Y',seven:'7',voltaire:'V'}[id];
   $('#site-badge').textContent = demo ? 'Simulation' : id==='yquest'?'Connecteur actif':'Connecteur direct';
   $('#learning-options').classList.toggle('hidden',!['seven','voltaire'].includes(id));
-  setMode(directAdapters.has(id) && $('#limit').value === 'duration' ? 'all' : startMode);
+  setMode(catalogueAdapters.has(id) && $('#limit').value === 'duration' ? 'all' : startMode);
   renderSession();
 });
 function chooseAdapter(id) { $('#adapter').value = id; $('#adapter').dispatchEvent(new Event('change')); navigate('dashboard'); }
@@ -181,8 +182,7 @@ function renderElapsed() {
 }
 function canLaunch() {
   const adapter = $('#adapter').value;
-  return !launchPending && !activeAdapters.some(active =>
-    active === adapter || (active !== 'demo' && adapter !== 'demo' && (active === 'yquest' || adapter === 'yquest')));
+  return !launchPending && !activeAdapters.includes(adapter);
 }
 function updateSessionState(value) {
   sessions = value.sessions ?? (value.session ? [value.session] : []);
@@ -256,7 +256,7 @@ function renderSession() {
 function renderDuration(selectAll = false) {
   const timed = $('#limit').value === 'duration';
   $('#duration-row').classList.toggle('hidden', !timed);
-  if (timed && selectAll && directAdapters.has($('#adapter').value)) setMode('all');
+  if (timed && selectAll && catalogueAdapters.has($('#adapter').value)) setMode('all');
 }
 function launchSettings() {
   const timed = $('#limit').value === 'duration';

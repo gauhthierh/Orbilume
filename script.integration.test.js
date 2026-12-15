@@ -2240,7 +2240,7 @@ test('quiz waits for delayed question rendering and delayed answer selection', a
   }
 });
 
-test('Studio starts timed catalogue runs for both providers and routes controls to the followed session', async () => {
+test('Studio starts timed catalogue runs for all three providers and routes controls to the followed session', async () => {
   const browser = await connectFixtureBrowser();
   try {
     const page = await browser.contexts()[0].newPage();
@@ -2291,6 +2291,9 @@ test('Studio starts timed catalogue runs for both providers and routes controls 
     await page.locator('#adapter').selectOption('seven');
     await page.locator('#duration-minutes').fill('60');
     await page.locator('#start').click();
+    await page.locator('#adapter').selectOption('yquest');
+    await page.locator('#duration-minutes').fill('45');
+    await page.locator('#start').click();
     await page.locator('#view-session').selectOption('voltaire-session');
     await page.locator('#pause').click();
     await page.locator('#view-session').selectOption('seven-session');
@@ -2299,7 +2302,7 @@ test('Studio starts timed catalogue runs for both providers and routes controls 
     assert.deepEqual(calls.map(call => call.config
       ? [call.adapterId, call.config.startMode, call.config.durationMinutes]
       : [call.action, call.sessionId]), [
-      ['voltaire', 'all', 180], ['seven', 'all', 60], ['pause', 'voltaire-session'], ['stop', 'seven-session']
+      ['voltaire', 'all', 180], ['seven', 'all', 60], ['yquest', 'all', 45], ['pause', 'voltaire-session'], ['stop', 'seven-session']
     ]);
     assert.match(await page.locator('#view-session option[value="voltaire-session"]').textContent(), /En pause/);
     assert.deepEqual(errors, []);

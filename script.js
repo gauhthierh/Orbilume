@@ -208,7 +208,7 @@ async function findYQuestPage(browser, { waitForRestore = true, timeoutMs = CONF
   return null;
 }
 
-async function connectToTarget(report, { chooseCourse = true, choose, prepareAssistant = false, onBrowser = () => {} } = {}) {
+async function connectToTarget(report, { chooseCourse = true, choose, allCourses = false, prepareAssistant = false, onBrowser = () => {}, onOwnedPage = () => {} } = {}) {
   await ensureCometRunning(report, { cdpUrl: CONFIG.cdpUrl });
   const cdpUrl = normalizeCDPUrl(CONFIG.cdpUrl);
   console.error('Connexion à YQuest…');
@@ -227,13 +227,16 @@ async function connectToTarget(report, { chooseCourse = true, choose, prepareAss
       browser = await chromium.connectOverCDP(cdpUrl, { timeout: CONFIG.timeoutMs, noDefaults: true });
       onBrowser(browser);
       checkCancellation();
-      pagePrincipale = await findYQuestPage(browser, {
-        waitForRestore: !chooseCourse || Boolean(report.startup?.started), diagnostics: row.discovery
-      });
-      if (!pagePrincipale && chooseCourse) {
+      if (!allCourses) {
+        pagePrincipale = await findYQuestPage(browser, {
+          waitForRestore: !chooseCourse || Boolean(report.startup?.started), diagnostics: row.discovery
+        });
+      }
+      if (!pagePrincipale && (chooseCourse || allCourses)) {
         const context = browser.contexts()[0];
         if (!context) throw new Error('Comet ne fournit aucun contexte de navigation.');
         pagePrincipale = await context.newPage();
+        if (allCourses) onOwnedPage(pagePrincipale);
         await pagePrincipale.goto(DASHBOARD_URL, { waitUntil: 'domcontentloaded', timeout: CONFIG.timeoutMs });
       }
       if (!pagePrincipale) throw Object.assign(new Error('Page YQuest introuvable parmi les onglets Comet.'),
@@ -245,6 +248,7 @@ async function connectToTarget(report, { chooseCourse = true, choose, prepareAss
       break;
     } catch (error) {
       row.error = error.message;
+      if (allCourses) await pagePrincipale?.close().catch(() => {});
       if (browser) await browser.close().catch(() => {});
       browser = undefined;
       pagePrincipale = undefined;
@@ -266,11 +270,12 @@ async function connectToTarget(report, { chooseCourse = true, choose, prepareAss
     if (prepareAssistant && ['win32', 'darwin'].includes(process.platform) && process.env.COMET_ASSISTANT_MODE !== 'manual') {
       await ensureAssistantPanel(browser, pagePrincipale, report);
     }
-    if (chooseCourse) await selectCourseFromEvents(pagePrincipale, report, { choose });
+    if (chooseCourse && !allCourses) await selectCourseFromEvents(pagePrincipale, report, { choose });
     connection.success = true;
     connection.pageUrl = pagePrincipale.url();
     return { browser, pagePrincipale };
   } catch (error) {
+    if (allCourses) await pagePrincipale.close().catch(() => {});
     await browser.close().catch(() => {});
     throw error;
   }
@@ -1701,12 +1706,17 @@ async function isQuiz(pagePrincipale) {
   return await pagePrincipale.locator('.qz-choice').count() > 0;
 }
 
-async function main({ maxUnits = Infinity, chooseCourse = true, choose, signal, checkpoint = async () => {}, onProgress = () => {}, quiet = false, singleStep = false } = {}) {
+async function main({ maxUnits = Infinity, chooseCourse = true, choose, settings, signal, checkpoint = async () => {}, onProgress = () => {}, quiet = false, singleStep = false } = {}) {
   activeSignal = signal;
   mkdirSync(DATA_DIR, { recursive: true });
   let browser;
+  let ownedPage;
   let networkWatcher;
   let exitCode = 0;
+  const allCourses = settings?.startMode === 'all';
+  const visited = new Set();
+  let activity;
+  let activityStart = 0;
 
   const report = {
     test: 'integration_api_ui_throttling',
@@ -1719,13 +1729,20 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, signal, 
   };
 
   const emit = (phase, message) => onProgress({ phase, message, exercisesCompleted: report.exercisesCompleted, questionBlocksCompleted: report.questionBlocksCompleted || 0 });
-  const abortBrowser = () => { if (browser) browser.close().catch(() => {}); };
+  const abortBrowser = () => {
+    if (ownedPage) void ownedPage.close().catch(() => {}).then(() => browser?.close().catch(() => {}));
+    else if (browser) void browser.close().catch(() => {});
+  };
   signal?.addEventListener('abort', abortBrowser, { once: true });
   try {
     checkCancellation();
     emit('connection', 'Connexion au navigateur et à YQuest');
     // Connexion à YQuest et Comet.
-    const connection = await connectToTarget(report, { chooseCourse, choose, prepareAssistant: true, onBrowser: connected => { browser = connected; if (signal?.aborted) abortBrowser(); } });
+    const connection = await connectToTarget(report, {
+      chooseCourse, choose, allCourses, prepareAssistant: !allCourses,
+      onOwnedPage: page => { ownedPage = page; },
+      onBrowser: connected => { browser = connected; if (signal?.aborted) abortBrowser(); }
+    });
     browser = connection.browser;
     report.connection = report.steps.connection;
 
@@ -1735,16 +1752,45 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, signal, 
     networkWatcher = watchRateLimits(pagePrincipale, report.network = {});
     activeRateLimitCheck = () => networkWatcher.check();
 
+    const countUnits = () => report.exercisesCompleted + (report.questionBlocksCompleted || 0);
+    const selectNextCourse = async () => {
+      const selected = await selectCourseFromEvents(pagePrincipale, report, { visited, checkpoint });
+      if (!selected) {
+        report.status = 'success';
+        report.stopReason = 'catalog-exhausted';
+        return false;
+      }
+      activityStart = countUnits();
+      activity = { title: selected.title, href: selected.href, status: 'running', exercisesCompleted: 0 };
+      report.activities.push(activity);
+      emit('navigation', 'Parcours ouvert · ' + selected.title);
+      return true;
+    };
+    const endCourse = (status, reason) => {
+      if (!activity) return;
+      activity.status = status;
+      if (reason) activity.reason = reason;
+      activity.exercisesCompleted = countUnits() - activityStart;
+      activity = undefined;
+    };
+    if (allCourses) report.activities = [];
+    let nextCourse = allCourses;
     let consecutiveTransitions = 0;
     while (true) {
       checkCancellation();
       await checkpoint();
       checkCancellation();
       emit('navigation', 'Lecture de la page et des transitions');
-      if (report.exercisesCompleted + (report.questionBlocksCompleted || 0) >= maxUnits) {
+      if (countUnits() >= maxUnits) {
         report.status = 'success';
         report.stopReason = 'test_limit';
+        endCourse('stopped');
         break;
+      }
+      if (nextCourse) {
+        if (!await selectNextCourse()) break;
+        consecutiveTransitions = 0;
+        nextCourse = false;
       }
       const iteration = {
         number: report.iterations.length + 1,
@@ -1780,9 +1826,14 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, signal, 
 
       report.steps.courseNavigation = await continueCourse(pagePrincipale);
       if (report.steps.courseNavigation.courseCompleted) {
-        report.courseCompleted = true;
-        report.status = 'success';
+        if (!allCourses) report.courseCompleted = true;
         iteration.finishedAt = new Date().toISOString();
+        if (allCourses) {
+          endCourse('completed');
+          nextCourse = true;
+          continue;
+        }
+        report.status = 'success';
         break;
       }
       if (report.steps.courseNavigation.clicked) {
@@ -1806,6 +1857,11 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, signal, 
           await wait(500);
           continue;
         }
+        if (allCourses) {
+          endCourse('chapter-completed');
+          nextCourse = true;
+          continue;
+        }
         report.status = 'success';
         break;
       }
@@ -1814,7 +1870,15 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, signal, 
       }
 
       if (await activityNeedsManualAction(pagePrincipale)) {
-        throw Object.assign(new Error('Cette activité utilise une interaction spécifique qui demande encore une intervention manuelle. ' + pagePrincipale.url()),
+        const reason = 'Cette activité demande une intervention manuelle. ' + pagePrincipale.url();
+        if (allCourses) {
+          endCourse('skipped', reason);
+          iteration.finishedAt = new Date().toISOString();
+          emit('navigation', reason);
+          nextCourse = true;
+          continue;
+        }
+        throw Object.assign(new Error(reason),
           { code: 'YQUEST_INTERACTION_UNSUPPORTED', pageState: await readPageState(pagePrincipale) });
       }
 
@@ -1942,6 +2006,11 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, signal, 
     exitCode = cancelled ? 0 : 1;
     if (exitCode) console.error('Erreur : ' + error.message);
     report.status = cancelled ? 'cancelled' : 'error';
+    if (activity) {
+      activity.status = cancelled ? 'stopped' : 'error';
+      activity.reason = error.message;
+      activity.exercisesCompleted = report.exercisesCompleted + (report.questionBlocksCompleted || 0) - activityStart;
+    }
     if (report.selection?.status === 'waiting_for_choice') report.selection.status = report.status;
     report.error = cancelled ? 'Session arrêtée.' : error.message;
     if (error.code && !cancelled) report.errorCode = error.code;
@@ -1952,6 +2021,7 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, signal, 
     networkWatcher?.stop();
     activeRateLimitCheck = undefined;
     signal?.removeEventListener('abort', abortBrowser);
+    await ownedPage?.close().catch(() => {});
     if (browser) {
       try {
         await browser.close();

@@ -51,9 +51,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/heads/main && "$PRIVATE_REPOSITORY" == true ]]; then
             if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REQUESTED" == true ]]; then
               release_requested=true
-            elif [[ "$GITHUB_EVENT_NAME" == push ]] &&
-              { [[ "$AUTO_PUBLISH" == true ]] ||
-                [[ "$GITHUB_REPOSITORY" == gauhthierh/Orbilume && "$AUTO_PUBLISH" != false ]]; }; then
+            elif [[ "$GITHUB_EVENT_NAME" == push && "$AUTO_PUBLISH" == true ]]; then
               release_requested=true
               WINDOWS_ONLY=true
             fi

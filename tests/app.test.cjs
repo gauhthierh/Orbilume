@@ -146,7 +146,7 @@ test('an interrupted session is marked after restart and report paths cannot esc
   assert.throws(()=>recovered.read('../../settings.json'),/invalide/);
 });
 
-test('timed Voltaire and 7Speaking runs have independent commands, deadlines and reports', t => {
+test('timed Voltaire, 7Speaking and YQuest runs have independent commands, deadlines and reports', t => {
   const { directory } = fixture(t);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date('2026-12-14T16:00:00Z') });
   const children = [];
@@ -165,7 +165,9 @@ test('timed Voltaire and 7Speaking runs have independent commands, deadlines and
   assert.equal(seven.deadlineAt, '2026-12-14T16:01:00.000Z');
   assert.notEqual(children[0].cwd, children[1].cwd);
   assert.throws(() => sessions.start('seven', DEFAULTS), /7Speaking|déjà/);
-  assert.throws(() => sessions.start('yquest', DEFAULTS), /Assistant/);
+  const yquest = sessions.start('yquest', { ...DEFAULTS, startMode: 'all', durationMinutes: 2 });
+  assert.equal(children[2].messages[0].settings.startMode, 'all');
+  assert.throws(() => sessions.start('yquest', DEFAULTS), /déjà/);
   sessions.command('pause', { sessionId: voltaire.id });
   assert.equal(children[0].messages.at(-1).type, 'pause');
   assert.equal(children[1].messages.at(-1).type, 'start');
@@ -179,6 +181,12 @@ test('timed Voltaire and 7Speaking runs have independent commands, deadlines and
   assert.equal(sessions.read(seven.id).report.stopReason, 'duration');
   assert.equal(sessions.read(seven.id).status, 'success');
   assert.equal(sessions.read(seven.id).exercisesCompleted, 7);
+  assert.equal(children[2].messages.at(-1).type, 'start');
+  sessions.command('stop', { sessionId: yquest.id });
+  assert.equal(children[2].messages.at(-1).type, 'stop');
+  children[2].emit('message', { type: 'done', report: { status: 'cancelled' } });
+  children[2].emit('exit', 0);
+  assert.equal(sessions.read(yquest.id).status, 'cancelled');
   assert.equal(sessions.busy, true);
   sessions.command('resume', { sessionId: voltaire.id });
   children[0].emit('message', { type: 'status', status: 'running' });

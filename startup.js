@@ -288,13 +288,14 @@ async function selectDefaultDifficulty(page) {
   return { detected: true, selected: 'Facile' };
 }
 
-async function selectCourseFromEvents(page, report, { choose = askCourseSelection } = {}) {
+async function selectCourseFromEvents(page, report, { choose = askCourseSelection, visited, checkpoint = async () => {} } = {}) {
   console.error('Chargement de vos parcours YQuest…');
   const catalog = {};
   report.selection = { available: [], status: 'loading', catalog };
   let courses;
   try {
     courses = await withReadOnlyRetry(page, async () => {
+      await checkpoint();
       await page.bringToFront();
       if (new URL(page.url()).pathname !== '/home/events') {
         if (page.url() !== DASHBOARD_URL) {
@@ -317,20 +318,36 @@ async function selectCourseFromEvents(page, report, { choose = askCourseSelectio
     if (error.code === 'YQUEST_RATE_LIMITED') throw error;
     throw new Error(`Liste des parcours inaccessible sur ${page.url()}. Vérifiez votre connexion à YQuest dans Comet. ${error.message}`);
   }
+  const identity = course => new URL(course.href, EVENTS_URL).pathname.replace(/\/$/, '');
+  if (visited) {
+    courses = courses.filter(course => (course.joined || /^continuer$/i.test(course.action)) && !visited.has(identity(course)));
+    if (!courses.length) {
+      report.selection.status = 'catalog-exhausted';
+      return null;
+    }
+  }
   if (!courses.length) {
     report.selection.status = 'error';
     throw new Error('Aucun parcours accessible : vérifiez les inscriptions et le chargement des cartes dans Comet. Les parcours verrouillés ne sont pas proposés.');
   }
   report.selection = { ...report.selection, available: courses.map(course => course.title), status: 'waiting_for_choice' };
-  console.error('La liste est prête. Choisissez le parcours à démarrer.');
-  const selected = await choose(courses);
+  if (!visited) console.error('La liste est prête. Choisissez le parcours à démarrer.');
+  const selected = visited ? courses[0] : await choose(courses);
+  await checkpoint();
   if (!courses.includes(selected)) throw new Error('Sélection de parcours inconnue.');
   report.selection = { ...report.selection, status: 'selected', title: selected.title, action: selected.action };
-  const card = page.locator('article.ev').nth(selected.cardIndex);
-  if ((await card.locator('.ev-link').textContent()).trim() !== selected.title) {
-    throw new Error('La liste des parcours a changé. Relancez la sélection.');
+  const link = page.locator('article.ev .ev-link').filter({ hasText: selected.title });
+  const links = await link.evaluateAll((elements, target) => elements.flatMap((element, index) =>
+    element.textContent.trim() === target.title && element.getAttribute('href') === target.href ? [index] : []), selected);
+  if (links.length !== 1) throw new Error('La liste des parcours a changé. Relancez la sélection.');
+  const card = link.nth(links[0]).locator('xpath=ancestor::article[1]');
+  const action = card.locator('.ev-cta');
+  const label = (await action.textContent()).trim().replace(/\s+/g, ' ');
+  if (label !== selected.action || visited && !(/^continuer$/i.test(label) ||
+      /^commencer$/i.test(label) && await card.getAttribute('data-state') === 'joined')) {
+    throw new Error('Le statut du parcours YQuest a changé. Aucune inscription envoyée.');
   }
-  await card.locator('.ev-cta').click({ timeout: 15000 });
+  await action.click({ timeout: 15000 });
   // L'inscription peut ouvrir un choix de difficulté avant la navigation.
   await page.waitForFunction(() => location.pathname !== '/home/events' ||
     Array.from(document.querySelectorAll('[role="dialog"]')).some(dialog => dialog.getClientRects().length),
@@ -340,6 +357,7 @@ async function selectCourseFromEvents(page, report, { choose = askCourseSelectio
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
   report.selection.pageUrl = page.url();
   report.selection.status = 'opened';
+  visited?.add(identity(selected));
   return selected;
 }
 
