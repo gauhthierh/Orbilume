@@ -1,0 +1,192 @@
+name: Valider et distribuer Orbilume
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publier la version courante de main si elle est nouvelle
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: comet-desktop-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Déterminer si la version doit être publiée
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          highest=$(printf '%s\n' "$published" | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -n 1)
+          if [[ -n "$highest" && ( "$version" == "$highest" || "$(printf '%s\n' "$highest" "$version" | sort -V | tail -n 1)" != "$version" ) ]]; then
+            echo 'La version doit être supérieure à toutes les versions stables publiées.' >&2
+            exit 1
+          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+  desktop:
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result == 'success' || needs.plan.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: win
+          - os: ubuntu-24.04
+            target: linux
+          - os: macos-15
+            target: mac
+          - os: macos-15-intel
+            target: mac
+            test_only: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+      - if: runner.os != 'Linux'
+        run: npx playwright install chromium
+      - name: Vérifier Electron et les catalogues simulés
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            RUN=(xvfb-run -a)
+          else
+            RUN=()
+          fi
+          "${RUN[@]}" npm run test:offline
+          "${RUN[@]}" npm run test:catalog
+          "${RUN[@]}" npm run test:desktop
+      - name: Vérifier une montée de version NSIS
+        if: runner.os == 'Windows'
+        run: npm run test:update:win
+      - name: Construire les paquets et les métadonnées
+        if: ${{ !matrix.test_only }}
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          TARGET: ${{ matrix.target }}
+          RELEASE: ${{ needs.plan.outputs.release }}
+          CSC_LINK: ${{ matrix.target == 'mac' && needs.plan.outputs.release == 'true' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.target == 'mac' && needs.plan.outputs.release == 'true' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          NOTARY_KEY: ${{ matrix.target == 'mac' && needs.plan.outputs.release == 'true' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ matrix.target == 'mac' && needs.plan.outputs.release == 'true' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ matrix.target == 'mac' && needs.plan.outputs.release == 'true' && secrets.APPLE_API_ISSUER || '' }}
+        run: |
+          set -euo pipefail
+          args=(--publish never --config.publish.provider=github "--config.publish.owner=${GITHUB_REPOSITORY%/*}" "--config.publish.repo=${GITHUB_REPOSITORY#*/}")
+          if [[ "$TARGET" == mac ]]; then
+            args+=(--universal)
+            if [[ "$RELEASE" == true ]]; then
+              if [[ -z "$CSC_LINK" || -z "$CSC_KEY_PASSWORD" || -z "$NOTARY_KEY" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_ISSUER" ]]; then
+                echo 'La publication macOS nécessite le certificat Developer ID et les secrets de notarisation.' >&2
+                exit 1
+              fi
+              export APPLE_API_KEY="$RUNNER_TEMP/Comet-Notary.p8"
+              umask 077
+              trap 'rm -f -- "$APPLE_API_KEY"' EXIT
+              printf '%s' "$NOTARY_KEY" | base64 -D > "$APPLE_API_KEY"
+              args+=(--config.forceCodeSigning=true)
+            else
+              args+=(--config.mac.identity=-)
+            fi
+          fi
+          npm run "build:$TARGET" -- "${args[@]}"
+          if [[ "$TARGET" == mac ]]; then
+            app='dist/mac-universal/Comet Studio.app'
+            lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/Comet Studio"
+            if [[ "$RELEASE" == true ]]; then
+              codesign --verify --deep --strict "$app"
+              xcrun stapler validate "$app"
+            fi
+          fi
+      - name: Ouvrir le programme empaqueté
+        if: ${{ !matrix.test_only }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            win) COMET_TEST_EXECUTABLE="$PWD/dist/win-unpacked/Comet Studio.exe" npm run test:desktop ;;
+            linux) COMET_TEST_EXECUTABLE="$PWD/dist/linux-unpacked/comet-studio" xvfb-run -a npm run test:desktop ;;
+            mac) COMET_TEST_EXECUTABLE="$PWD/dist/mac-universal/Comet Studio.app/Contents/MacOS/Comet Studio" npm run test:desktop ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        if: ${{ !matrix.test_only }}
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.dmg
+            dist/*.AppImage
+            dist/*.blockmap
+            dist/latest*.yml
+          if-no-files-found: error
+  publish:
+    needs: [plan, desktop]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release
+      - name: Vérifier le jeu d’artefacts et publier la release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s failglob
+          win=(release/release-win/*-win-x64.exe)
+          linux=(release/release-linux/*.AppImage)
+          mac=(release/release-mac/*.dmg release/release-mac/*.zip)
+          for manifest in release/release-win/latest.yml release/release-linux/latest-linux.yml release/release-mac/latest-mac.yml; do
+            grep -Fx "version: $VERSION" "$manifest"
+          done
+          test -s "${win[0]}.blockmap"
+          test -s "${linux[0]}"
+          test -s "${mac[0]}"
+          test -s "${mac[1]}"
+          gh release create --repo "$GITHUB_REPOSITORY" "v$VERSION" release/release-*/* \
+            --draft --target "$GITHUB_SHA" --title "Orbilume $VERSION" --generate-notes
+          gh release edit --repo "$GITHUB_REPOSITORY" "v$VERSION" --draft=false --latest

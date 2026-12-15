@@ -1,0 +1,136 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, Menu, dialog, shell, utilityProcess } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { Sessions } = require('./sessions.cjs');
+const { readSettings, saveSettings } = require('./settings.cjs');
+const { diagnose, openBrowser } = require('./diagnostics.cjs');
+const { listAdapters } = require('./adapters/index.cjs');
+const { createUpdates } = require('./updates.cjs');
+const {credentialStatus,saveCredentials,deleteCredentials}=require('./credentials.cjs');
+// Répertoire isolé pour les tests, jamais utilisé pour les sessions utilisateur.
+if (process.env.COMET_STUDIO_TEST_DATA) app.setPath('userData', process.env.COMET_STUDIO_TEST_DATA);
+app.setName('Comet Studio');
+let window;
+let sessions;
+let closing = false;
+let settings;
+let openingBrowser = false;
+let preparingLearningBrowser;
+let updates;
+const entry = path.join(__dirname, 'renderer', 'index.html');
+function startupFailed(error) {
+  console.error('Échec du démarrage :', error);
+  try {
+    dialog.showErrorBox('Comet Studio : démarrage impossible',
+      'Vérifiez que le dossier de données est accessible en écriture.\n\n' + error.message);
+  } finally {
+    app.exit(1);
+  }
+}
+async function createWindow() {
+  window = new BrowserWindow({ width: 1390, height: 930, minWidth: 900, minHeight: 680, backgroundColor: '#0d1118', title: 'Comet Studio', icon: path.join(__dirname, '../assets/icon.png'), show: false, autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.on('close', event => {
+    if (sessions.busy && !closing) {
+      event.preventDefault(); closing = true;
+      sessions.shutdown().finally(() => { window.destroy(); app.quit(); });
+    }
+  });
+  const created = window;
+  await created.loadFile(entry);
+  if (!created.isDestroyed()) created.show();
+}
+// Les profils temporaires peuvent activer le verrou pour vérifier le deuxième lancement.
+const useInstanceLock = !process.env.COMET_STUDIO_TEST_DATA || process.env.COMET_TEST_INSTANCE_LOCK === '1';
+if (useInstanceLock && !app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => {
+    if (!window || window.isDestroyed()) return;
+    if (window.isMinimized()) window.restore();
+    if (window.isVisible()) window.focus();
+  });
+  app.whenReady().then(async () => {
+    const directory = app.getPath('userData');
+    settings = readSettings(directory);
+    sessions = new Sessions(directory, (filename, options) => utilityProcess.fork(filename, [], { ...options, stdio: 'pipe', serviceName: 'Comet Automation' }));
+    updates = createUpdates({
+      enabled: app.isPackaged && !process.env.COMET_STUDIO_TEST_DATA &&
+        (process.platform !== 'linux' || Boolean(process.env.APPIMAGE)) &&
+        fs.existsSync(path.join(process.resourcesPath, 'app-update.yml')),
+      loadUpdater: () => require('electron-updater').autoUpdater,
+      canInstall: () => !sessions.busy && !openingBrowser && !preparingLearningBrowser && !closing,
+      notify: state => { if (window && !window.isDestroyed()) window.webContents.send('comet:update', state); }
+    });
+    sessions.on('change', () => { if (window && !window.isDestroyed()) window.webContents.send('comet:change', sessions.state()); });
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
+      { label: 'Édition', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
+      { label: 'Affichage', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] }
+    ]));
+    ipcMain.handle('comet:invoke', async (event, action, payload) => {
+      try {
+        if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== pathToFileURL(entry).href) throw new Error('Origine non autorisée.');
+        let value;
+        switch (action) {
+          case 'bootstrap': value = { version: app.getVersion(), updateState: updates.state, platform: process.platform, settings, adapters: listAdapters(), ...sessions.state(), history: sessions.history(), dataDirectory: directory }; break;
+          case 'checkUpdates': value = await updates.check(); break;
+          case 'installUpdate': updates.install(); break;
+          case 'credentials': value=credentialStatus(directory);break;
+          case 'saveCredentials': if(sessions.busy)throw new Error('Terminez la session avant de modifier les comptes.');value=saveCredentials(directory,payload);break;
+          case 'deleteCredentials': if(sessions.busy)throw new Error('Terminez la session avant de supprimer un compte.');value=deleteCredentials(directory,payload?.provider);break;
+          case 'settings': if (sessions.busy) throw new Error('Terminez la session avant de modifier les réglages.'); value = settings = saveSettings(directory, payload); break;
+          case 'diagnose': value = await diagnose(settings); break;
+          case 'openBrowser':
+            if (updates.state === 'installing') throw new Error('Une mise à jour est en cours d’installation.');
+            if (sessions.busy || openingBrowser || preparingLearningBrowser) throw new Error('Une connexion au navigateur est déjà en cours.');
+            openingBrowser = true;
+            try { value = await openBrowser(settings,payload?.adapterId); } finally { openingBrowser = false; }
+            break;
+          case 'browse': {
+            if (!['executable', 'userDataDir', 'gofmt'].includes(payload?.kind)) throw new Error('Sélection invalide.');
+            const result = await dialog.showOpenDialog(window, { title: payload.kind === 'userDataDir' ? 'Choisir un profil de navigateur' : 'Choisir un exécutable', properties: payload.kind === 'userDataDir' ? ['openDirectory'] : ['openFile', 'treatPackageAsDirectory'] });
+            value = result.canceled ? null : result.filePaths[0]; break;
+          }
+          case 'start': {
+            if (updates.state === 'installing') throw new Error('Une mise à jour est en cours d’installation.');
+            if (openingBrowser) throw new Error('Attendez la connexion au navigateur.');
+            const adapterId = payload?.adapterId;
+            if (['seven', 'voltaire'].includes(adapterId) && !sessions.busy) {
+              preparingLearningBrowser ??= openBrowser(payload.settings, adapterId).finally(() => { preparingLearningBrowser = null; });
+              await preparingLearningBrowser;
+            }
+            if (closing || window.isDestroyed() || updates.state === 'installing') throw new Error('Comet Studio est en cours de fermeture.');
+            value = sessions.start(adapterId, payload?.settings);
+            break;
+          }
+          case 'command': value = sessions.command(payload?.action, payload?.payload); break;
+          case 'history': value = sessions.history(); break;
+          case 'report': value = sessions.read(payload?.id); break;
+          case 'export': {
+            const report = sessions.read(payload?.id);
+            const result = await dialog.showSaveDialog(window, { title: 'Exporter le rapport', defaultPath: `Comet-session-${report.id.slice(0, 8)}.json`, filters: [{ name: 'Rapport JSON', extensions: ['json'] }] });
+            if (!result.canceled) fs.writeFileSync(result.filePath, JSON.stringify(report, null, 2) + '\n');
+            value = !result.canceled; break;
+          }
+          case 'openData': { const error = await shell.openPath(directory); if (error) throw new Error(error); value = true; break; }
+          default: throw new Error('Action inconnue.');
+        }
+        return { ok: true, value };
+      } catch (error) { return { ok: false, error: error.message }; }
+    });
+    await createWindow();
+    if (updates.state !== 'disabled') {
+      setTimeout(() => void updates.check(), 5000).unref();
+      setInterval(() => void updates.check(), 4 * 60 * 60 * 1000).unref();
+    }
+    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) void createWindow().catch(startupFailed); });
+  }).catch(startupFailed);
+}
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('before-quit', event => {
+  if (sessions?.busy && !closing) { event.preventDefault(); closing = true; sessions.shutdown().finally(() => app.quit()); }
+});

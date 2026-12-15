@@ -1,0 +1,39 @@
+COMET STUDIO — UNE ARCHIVE, 4 LANCEURS
+=====================================
+
+1. Extraire TOUTE l’archive ZIP (ne pas lancer depuis l’aperçu du ZIP).
+2. Entrer dans le dossier « Comet ».
+3. Choisir UN SEUL lanceur :
+
+WINDOWS (recommandé) :
+    Lancer-Comet-Windows.cmd       → double-clic
+WINDOWS (PowerShell) :
+    Lancer-Comet-Windows.ps1       → clic droit > Exécuter avec PowerShell
+LINUX :
+    Lancer-Comet-Linux.sh         → ./Lancer-Comet-Linux.sh depuis un terminal
+macOS :
+    Lancer-Comet-macOS.command    → double-clic, après extraction
+
+PRÉREQUIS : Node.js 22 ou plus récent, installé sur la machine.
+Au premier démarrage, le lanceur installe automatiquement les modules
+Electron et Playwright avec npm (connexion Internet nécessaire).
+Les lancements suivants réutilisent les modules déjà installés.
+
+En cas de blocage macOS ou Linux après extraction :
+    chmod u+x Lancer-Comet-Linux.sh Lancer-Comet-macOS.command
+macOS : si Finder indique « privilèges d’accès nécessaires », ouvrir Terminal,
+taper « bash » suivi d’un espace, glisser Lancer-Comet-macOS.command dans
+Terminal, puis appuyer sur Entrée. Ce premier lancement répare le droit
+d’exécution du seul lanceur pour votre utilisateur. Les lancements suivants
+peuvent se faire par double-clic. Lecture/écriture et exécution sont distincts.
+Ne désactivez pas les protections du système pour ouvrir une archive
+provenant d’une source non fiable.
+
+Ce ZIP contient les sources complètes et les 4 lanceurs. Il ne contient
+PAS de programmes natifs .exe, .dmg ou .AppImage précompilés. Des
+versions compilées nécessitent un build par système, comme expliqué
+dans README.md. Automatisation YQuest : nécessite aussi le navigateur
+Comet compatible et une session connectée ; sur Linux, les fonctions
+liées à la sidebar Comet dépendent de sa disponibilité.
+
+Documentation détaillée : README.md

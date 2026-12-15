@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+*.env.*.tmp
+node_modules/
+dist/
+.verification/
+.test-artifacts/
+backups/
+report.json
+docs/VALIDATION.md
+docs/README-original.md
+tools/audit-learning-entry.cjs
+tools/audit-platform.cjs
+tools/inspect-*.cjs
+tools/verify-platform-reading.cjs

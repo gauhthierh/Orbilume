@@ -1,0 +1,88 @@
+{
+  "name": "comet-studio",
+  "version": "2.0.0",
+  "private": true,
+  "main": "app/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "cli": "node script.js",
+    "resume": "node script.js --reprendre",
+    "test": "node --test script.test.js startup.test.js assistant-panel.test.js tests/*.test.cjs",
+    "test:desktop": "node tests/desktop.e2e.cjs",
+    "test:catalog": "node tests/catalog.e2e.cjs",
+    "test:offline": "node tools/test-offline.cjs",
+    "test:update:win": "node tests/windows-update.e2e.cjs",
+    "build": "electron-builder",
+    "build:win": "electron-builder --win",
+    "build:linux": "electron-builder --linux",
+    "build:mac": "electron-builder --mac",
+    "pack": "electron-builder --dir",
+    "check": "node tools/check.cjs"
+  },
+  "keywords": [],
+  "author": "Comet Studio",
+  "license": "UNLICENSED",
+  "description": "Application de bureau pour piloter les automatisations Comet et YQuest.",
+  "dependencies": {
+    "electron-updater": "6.8.12",
+    "playwright": "1.64.1"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "electron": "44.9.0",
+    "electron-builder": "26.15.3"
+  },
+  "build": {
+    "appId": "fr.cometstudio.desktop",
+    "productName": "Comet Studio",
+    "artifactName": "Comet-Studio-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "!**/.env",
+      "!**/.env.*",
+      "app/**/*",
+      "assets/**/*",
+      "script.js",
+      "startup.js",
+      "assistant-panel.js",
+      "AssistantPanel.cs",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "icon": "assets/icon.png",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "assets/icon.png"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Utility",
+      "icon": "assets/icon.png"
+    },
+    "extraMetadata": {
+      "main": "app/main.cjs"
+    }
+  }
+}

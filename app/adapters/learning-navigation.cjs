@@ -1,0 +1,312 @@
+'use strict';
+const {setTimeout:delay}=require('node:timers/promises');
+const {applyLearningAction}=require('./learning-page.cjs');
+
+// Standalone page reader: semantic labels and live controls, no generated React classes.
+function readLearningNavigation(input){
+  const {provider,resumeModule}=typeof input==='string'?{provider:input}:input;
+  const clean=value=>String(value||'').replace(/\s+/g,' ').trim();
+  const assessment=/(?:^|[^\p{L}])(?:validation|test blanc|évaluation|certification)(?!\p{L})/iu;
+  const completed=/(?:^|\D)100\s*%|\b(?:parcours|module|entraînement)\s+(?:terminé|achevé|complété)\b/i;
+  const text=el=>(el.innerText||el.textContent||'').trim();
+  const visible=el=>!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'&&
+    !el.closest('[hidden],[aria-hidden="true"],.slick-cloned');
+  const enabled=el=>!el.matches(':disabled,[aria-disabled="true"]');
+  const selector='a[href],button,[role="button"]';
+  const controls=[...document.querySelectorAll(selector)].map((el,index)=>({el,index})).filter(x=>visible(x.el));
+  const describe=({el,index},context)=>({type:'click',selector,index,text:text(el),
+    ...(context?{contextText:text(context)}:{}),...(el.tagName==='A'?{href:el.href}:{})});
+  const path=location.pathname, key=location.origin+path;
+  const body=document.body?.innerText||'';
+  if(/trop de requêtes|too many requests|rate limit/i.test(body))return {kind:'blocked',key,message:'Limite de requêtes du site atteinte. Aucune nouvelle tentative.'};
+  if(/\/(?:login|connexion)(?:\/|$)/i.test(path)||
+    [...document.querySelectorAll('input[type="password"]')].some(visible))return {kind:'login',key};
+  if(provider==='seven'){
+    if(/^\/(?:document|quiz\/news)\/\d+(?:\/|$)/.test(path))return {kind:'activity',key};
+    const catalog='.learningSection__scrollableList__content .MuiButtonBase-root[role="button"], .carousel__items .MuiButtonBase-root[role="button"], .scrollableList .scrollableList__content .MuiButtonBase-root';
+    const seen=new Set();const choices=[];
+    for(const item of controls){
+      const {el}=item;if(!enabled(el))continue;
+      let u;try{u=new URL(el.getAttribute('href')||location.href,location.href);}catch{continue;}
+      if(u.origin!==location.origin)continue;
+      const linked=el.tagName==='A'&&/^\/(?:document\/\d+|quiz\/news\/\d+)(?:\/|$)/.test(u.pathname);
+      const card=el.matches(catalog)&&/\b(?:vidéo|video|audio)\b/i.test(text(el));
+      if(!linked&&!card)continue;
+      const title=clean(text(el));const id=linked?u.pathname:title;
+      if(!title||title.length>300||seen.has(id))continue;seen.add(id);
+      choices.push({...describe(item),title,url:u.href,level:'Quiz d’actualité',action:'Ouvrir',joined:true});
+    }
+    if(choices.length)return {kind:'catalog',key,choices};
+    return {kind:'waiting',key,message:'La liste d’actualités 7Speaking n’est pas disponible sur cette page.'};
+  }
+  // Portal has two ENTRAÎNEMENT links: never enter the sign-language product.
+  const entries=[];
+  for(const item of controls.filter(x=>enabled(x.el)&&/^entra[îi]nement$/i.test(clean(text(x.el))))){
+    let card=item.el.parentElement;
+    for(let n=0;card&&n<6;n++,card=card.parentElement){
+      if(card.querySelectorAll(selector).length>1)break;
+      if(/\bprojet voltaire\b/i.test(clean(text(card)))){entries.push(describe(item,card));break;}
+    }
+  }
+  if(entries.length===1)return {kind:'entry',key,action:entries[0]};
+  if(path==='/redirection'){
+    const back=controls.filter(x=>enabled(x.el)&&/^retour à la connexion$/i.test(clean(text(x.el))));
+    if(back.length===1)return {kind:'entry',key,action:describe(back[0])};
+  }
+  const startLabel=/^(?:commencer|reprendre|continuer)$/i;
+  const allStarts=controls.filter(x=>startLabel.test(clean(text(x.el))));
+  const starts=allStarts.filter(x=>enabled(x.el));
+  if(path==='/niveaux'){
+    if(starts.length===1){
+      const item=starts[0];
+      let card=item.el.parentElement;
+      while(card&&card!==document.body&&clean(text(card))===clean(text(item.el)))card=card.parentElement;
+      if(card&&card!==document.body&&assessment.test(clean(text(card)))){
+        return {kind:'paused',key,reason:'assessment',message:'Voltaire propose une évaluation pour poursuivre ce parcours.'};
+      }
+      return {kind:'entry',key,action:describe(item,card&&card!==document.body?card:null)};
+    }
+    return {kind:'waiting',key,message:'Le niveau Voltaire n’est pas encore prêt à commencer.'};
+  }
+  if(/\/selection-module(?:\/|$)/.test(path)){
+    const choices=[],modules=[];let loading=false;
+    const sectionLabels=[...document.querySelectorAll('div,span,h1,h2,h3,h4')].filter(el=>visible(el)&&
+      /^(?:Orthographe|Expression|Expression Orale|Courriel)$/i.test(clean(text(el))));
+    for(const item of allStarts){
+      let card=item.el.parentElement;
+      while(card&&card!==document.body&&clean(text(card))===clean(text(item.el)))card=card.parentElement;
+      if(!card||card===document.body||[...card.querySelectorAll(selector)].filter(el=>startLabel.test(clean(text(el)))).length!==1){loading=true;continue;}
+      const context=clean(text(card));
+      const sectionNode=sectionLabels.filter(el=>!!(el.compareDocumentPosition(item.el)&Node.DOCUMENT_POSITION_FOLLOWING)).at(-1);
+      const section=sectionNode?clean(text(sectionNode)):'';
+      const name=text(card).split(/\n/).map(clean).find(line=>line&&
+        !/^(?:\d+\s*%|niveau\s|commencer|reprendre|continuer|effectuez l[’']évaluation)/i.test(line))||
+        (assessment.test(context)?section:'');
+      if(!name){loading=true;continue;}
+      const title=[section&&section!==name&&section,name].filter(Boolean).join(' — ');
+      const status=assessment.test(context)?'assessment':completed.test(context)?'completed':
+        /terminer le précédent|pas inclus/i.test(context)?'locked':enabled(item.el)?'ready':'loading';
+      const identity={title,name,section};
+      modules.push({...identity,status});
+      if(status==='loading')loading=true;
+      if(status!=='ready')continue;
+      choices.push({...describe(item,card),...identity,url:location.href,level:'Entraînement',action:clean(text(item.el)),joined:true});
+    }
+    // A completed module can lose its start button entirely. Look for its
+    // exact label and terminal state together in its own card.
+    if(resumeModule?.name){
+      const normalize=value=>clean(value).normalize('NFC').toLocaleLowerCase('fr');
+      const labels=[...document.querySelectorAll('div,span,h1,h2,h3,h4')].filter(el=>
+        visible(el)&&normalize(text(el))===normalize(resumeModule.name));
+      for(const label of labels.filter(el=>!labels.some(other=>other!==el&&el.contains(other)))){
+        let card=label.parentElement;
+        for(let depth=0;card&&card!==document.body&&depth<6;depth++,card=card.parentElement){
+          if(allStarts.some(item=>card.contains(item.el)))break;
+          if(!completed.test(clean(text(card))))continue;
+          const sectionNode=sectionLabels.filter(el=>!!(el.compareDocumentPosition(label)&Node.DOCUMENT_POSITION_FOLLOWING)).at(-1);
+          const section=sectionNode?clean(text(sectionNode)):'';
+          const name=clean(text(label));
+          modules.push({title:[section,name].filter(Boolean).join(' — '),name,section,status:'completed'});
+          break;
+        }
+      }
+    }
+    const uniqueModules=[...new Map(modules.map(module=>[JSON.stringify(module),module])).values()];
+    if(choices.length||resumeModule)return {kind:'catalog',key,choices,modules:uniqueModules};
+    if(!loading&&uniqueModules.length){
+      const assessmentRequired=uniqueModules.some(module=>module.status==='assessment');
+      return {kind:'unavailable',key,reason:assessmentRequired?'assessment':'no-training',message:assessmentRequired?
+        'Voltaire ne propose plus d’entraînement accessible. Les parcours restants demandent une évaluation initiale ou une validation.' :
+        'Voltaire ne propose actuellement aucun entraînement à poursuivre dans ce catalogue.'};
+    }
+    return {kind:'waiting',key,message:'Chargement des modules Voltaire en cours…'};
+  }
+  if(/\/(?:exercice|entrainement)(?:\/|$)/.test(path))return {kind:'activity',key};
+  return {kind:'waiting',key,message:'Le portail ou la liste des modules Voltaire n’est pas encore disponible.'};
+}
+
+function findModule(items, previous) {
+  const clean=value=>String(value||'').normalize('NFC').replace(/\s+/g,' ').trim().toLocaleLowerCase('fr');
+  const sameTitle=items.filter(item=>clean(item.title)===clean(previous.title));
+  if(sameTitle.length)return sameTitle;
+  return items.filter(item=>clean(item.name)===clean(previous.name)&&
+    (!previous.section||!item.section||clean(item.section)===clean(previous.section)));
+}
+
+function activityIdentity(provider, item) {
+  if (provider === 'seven' && item.href) {
+    return new URL(item.href).pathname.replace(/^\/(?:document|quiz\/news)\/(\d+)\/?$/, '/$1');
+  }
+  return item.title.normalize('NFC').replace(/\s+/g, ' ').trim().toLocaleLowerCase('fr');
+}
+
+async function prepareLearningNavigation(page,provider,options={},diagnostics={},dependencies={}){
+  const checkpoint=options.checkpoint||(async()=>options.signal?.throwIfAborted());
+  const wait=dependencies.wait||((ms)=>delay(ms,undefined,{signal:options.signal}));
+  const resumeModule=provider==='voltaire'?options.resumeModule:null;
+  const read=dependencies.read||(async()=>{
+    try {
+      return await page.evaluate(readLearningNavigation,resumeModule?{provider,resumeModule}:provider);
+    } catch (error) {
+      if(!/Execution context was destroyed|Cannot find context with specified id|because of a navigation/i.test(error.message))throw error;
+      return {kind:'waiting',message:'Chargement du catalogue après la navigation.'};
+    }
+  });
+  const stop=(reason,message)=>{
+    diagnostics.status='paused';
+    diagnostics.reason=reason;
+    diagnostics.message=message;
+  };
+  const act=dependencies.apply|| (async action=>{
+    if(action.href){
+      const u=new URL(action.href);const host=u.hostname;
+      const trusted=u.protocol==='https:'&&!u.username&&!u.password&&(provider==='seven'?host==='user.7speaking.com':host==='compte.groupe-voltaire.fr'||host==='projet-voltaire.fr'||host.endsWith('.projet-voltaire.fr'));
+      if(!trusted)throw new Error('Lien d’entraînement dirigé vers un domaine non pris en charge.');
+      const href=await page.evaluate(a=>{
+        const clean=value=>String(value||'').replace(/\s+/g,' ').trim();
+        const expected=new URL(a.href);
+        const portal=expected.hostname==='compte.groupe-voltaire.fr'&&/^\/user\/universe\/\d+\/tool\/pv\/ws\/apprentissage\/?$/.test(expected.pathname);
+        // React can insert controls and renew portal tickets between reads.
+        // Reacquire the same product link, never a link at an old numeric index.
+        const matches=[...document.querySelectorAll(a.selector)].filter(el=>{
+          if(el.tagName!=='A'||!el.isConnected||!el.getClientRects().length||el.closest('[hidden],[aria-hidden="true"]')||getComputedStyle(el).visibility==='hidden'||el.matches('[aria-disabled="true"]')||clean(el.innerText||el.textContent)!==clean(a.text))return false;
+          let current;try{current=new URL(el.href);}catch{return false;}
+          if(current.username||current.password||current.protocol!=='https:'||
+            !(el.href===a.href||portal&&current.origin===expected.origin&&current.pathname===expected.pathname))return false;
+          if(a.contextText){
+            let parent=el.parentElement,matched=false;
+            for(let n=0;parent&&n<8;n++,parent=parent.parentElement)if(clean(parent.innerText||parent.textContent)===clean(a.contextText)){matched=true;break;}
+            if(!matched)return false;
+          }
+          return true;
+        });
+        if(matches.length!==1)throw Error('Lien d’entraînement introuvable ou ambigu après actualisation.');
+        return matches[0].href;
+      },action);
+      await checkpoint();await page.goto(href,{waitUntil:'domcontentloaded',timeout:20000});
+    }else await applyLearningAction(page,action,{checkpoint});
+  });
+  const attempted=new Set();let pending=null;
+  let previousSevenChoice, reconnected=false, exhaustedSince;
+  const sameActivity=(item,selected)=>item.href&&selected.href?
+    item.href===selected.href:item.title===selected.title&&item.href===selected.href;
+  const timeout=dependencies.timeoutMs??20000;let deadline=Date.now()+timeout;
+  diagnostics.transitions=[];
+  for(;;){
+    await checkpoint();let state;
+    try{state=await read();}catch(error){
+      if(!/Execution context was destroyed|because of a navigation/i.test(error.message))throw error;
+      if(Date.now()>=deadline)throw new Error('Le chargement de l’entraînement n’a pas abouti.');
+      await wait(200);continue;
+    }
+    diagnostics.pageUrl=state.key;diagnostics.state=state.kind;
+    if(state.kind==='blocked')throw new Error(state.message);
+    if(state.kind==='paused')return stop(state.reason,state.message);
+    if(state.kind==='unavailable'){
+      // Enrollment data may replace locked/default cards at any time during
+      // loading. Poll the existing DOM until the deadline, without reloading.
+      if(Date.now()>=deadline){
+        if(provider==='voltaire'&&state.reason)return stop(state.reason,state.message);
+        throw new Error(state.message);
+      }
+      await wait(250);continue;
+    }
+    if(state.kind==='login'){
+      if(provider!=='seven'||!options.reauthenticate||reconnected){
+        throw new Error('La session du site n’est pas connectée. Enregistrez le compte dans Studio ou terminez la connexion dans Comet.');
+      }
+      reconnected=true;
+      await options.reauthenticate();
+      await checkpoint();
+      pending=null;
+      attempted.clear();
+      deadline=Date.now()+timeout;
+      continue;
+    }
+    if(pending&&(state.kind==='waiting'||pending.key===state.key&&pending.kind===state.kind)){
+      if(Date.now()>=deadline)throw new Error('L’ouverture de l’entraînement n’a pas été confirmée. Aucun clic répété.');
+      await wait(250);continue;
+    }
+    pending=null;
+    if(state.kind==='activity'){diagnostics.status='ready';return;}
+    if(state.kind==='catalog'){
+      let chosen;
+      if(resumeModule){
+        const choices=findModule(state.choices,resumeModule);
+        diagnostics.catalog=state.modules?.map(({title,status})=>({title,status}));
+        if(choices.length===1)chosen=choices[0];
+        else {
+          const modules=findModule(state.modules||[],resumeModule);
+          const status=modules.length===1?modules[0].status:null;
+          if(!choices.length&&status==='completed'){
+            return stop('module-completed','Le module « '+resumeModule.name+' » est terminé sur Voltaire.');
+          }
+          if(!choices.length&&status==='assessment'){
+            return stop('assessment','Voltaire propose une évaluation pour poursuivre « '+resumeModule.name+' ».');
+          }
+          if(Date.now()>=deadline){
+            const ambiguous=choices.length>1||modules.length>1;
+            return stop(ambiguous?'ambiguous-module':'module-unavailable',ambiguous?
+              'Voltaire affiche plusieurs modules correspondant à « '+resumeModule.name+' ». Choisissez le parcours dans Studio.' :
+              'Voltaire ne propose plus « '+resumeModule.name+' » en entraînement. Le catalogue est ouvert dans Comet.');
+          }
+          await wait(250);continue;
+        }
+      } else if(provider==='seven'&&previousSevenChoice){
+        const choices=state.choices.filter(item=>sameActivity(item,previousSevenChoice));
+        if(choices.length!==1){
+          if(Date.now()>=deadline)throw new Error('L’activité 7Speaking sélectionnée a disparu du catalogue. Rouvrez ce parcours dans Studio.');
+          await wait(250);continue;
+        }
+        chosen=choices[0];
+      } else if (options.visitedActivities) {
+        chosen = state.choices.find(item => !options.visitedActivities.has(activityIdentity(provider, item)));
+        if (!chosen) {
+          exhaustedSince ??= Date.now();
+          if (Date.now() >= deadline || Date.now() - exhaustedSince >= 1500) {
+            return stop('catalog-exhausted', 'Toutes les activités accessibles de ce catalogue ont été parcourues.');
+          }
+          await wait(250);
+          continue;
+        }
+        exhaustedSince = undefined;
+        if (provider === 'seven') previousSevenChoice = chosen;
+      } else {
+        const choose=options.choose;
+        if(!choose&&state.choices.length>1)throw new Error('Choisissez l’entraînement à ouvrir dans Studio.');
+        chosen=choose?await choose(state.choices):state.choices[0];
+        if(!state.choices.includes(chosen))throw new Error('Activité invalide.');
+        if(provider==='seven'){
+          previousSevenChoice=chosen;
+          deadline=Date.now()+timeout;
+        }
+      }
+      await checkpoint();
+      const fresh=await read();
+      if(provider==='seven'&&fresh.kind==='login')continue;
+      if(fresh.kind==='blocked')throw new Error(fresh.message);
+      const matching=fresh.kind==='catalog'&&fresh.key===state.key?(resumeModule?
+        findModule(fresh.choices,resumeModule):provider==='seven'?
+          fresh.choices.filter(item=>sameActivity(item,chosen)):
+          fresh.choices.filter(c=>c.title===chosen.title&&c.text===chosen.text&&c.contextText===chosen.contextText&&c.href===chosen.href)):[];
+      if(matching.length!==1){
+        if((resumeModule||provider==='seven'||options.visitedActivities)&&Date.now()<deadline){await wait(250);continue;}
+        if(resumeModule)return stop('catalog-changed','Le catalogue Voltaire a changé pendant la reprise. Choisissez le parcours dans Studio.');
+        throw new Error('La liste a changé pendant le choix. Relancez la sélection.');
+      }
+      const match=matching[0];
+      state={...fresh,action:match};diagnostics.selected=match.title;
+      if (options.visitedActivities) diagnostics.activityId = activityIdentity(provider, match);
+      if(match.name)diagnostics.module={title:match.title,name:match.name,section:match.section};
+    }
+    if(state.action){
+      const signature=state.key+':'+state.action.text+':'+(state.action.contextText||'');
+      if(attempted.has(signature))throw new Error('L’ouverture de l’entraînement n’a pas été confirmée. Aucun clic répété.');
+      attempted.add(signature);await checkpoint();await act(state.action);deadline=Date.now()+timeout;
+      diagnostics.transitions.push(state.kind);pending={key:state.key,kind:state.kind};
+    }
+    if(Date.now()>=deadline)throw new Error(state.message||'Liste d’entraînements non disponible après le chargement du site.');
+    await wait(250);
+  }
+}
+module.exports={readLearningNavigation,prepareLearningNavigation};

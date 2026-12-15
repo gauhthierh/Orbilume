@@ -1,0 +1,50 @@
+'use strict';
+const { EventEmitter } = require('node:events');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createUpdates } = require('../app/updates.cjs');
+
+test('development and offline tests never load the updater', async () => {
+  const updates = createUpdates({ enabled: false, loadUpdater: () => assert.fail('Unexpected updater') });
+  assert.equal(await updates.check(), 'disabled');
+});
+
+test('an available release downloads once and only installs after sessions finish', async () => {
+  const states = [];
+  let busy = true;
+  let downloads = 0;
+  let installs = 0;
+  let completeCheck;
+  const updater = Object.assign(new EventEmitter(), {
+    checkForUpdates: () => new Promise(resolve => { completeCheck = resolve; }),
+    async downloadUpdate() { downloads++; },
+    quitAndInstall() { installs++; }
+  });
+  const updates = createUpdates({ enabled: true, loadUpdater: () => updater, canInstall: () => !busy, notify: state => states.push(state) });
+  const pending = updates.check();
+  assert.equal(await updates.check(), 'checking');
+  completeCheck({ isUpdateAvailable: true });
+  assert.equal(await pending, 'ready');
+  assert.equal(downloads, 1);
+  assert.equal(updater.autoInstallOnAppQuit, false);
+  assert.throws(() => updates.install(), /Terminez les sessions/);
+  assert.equal(installs, 0);
+  busy = false;
+  updates.install();
+  assert.equal(installs, 1);
+  assert.deepEqual(states, ['checking', 'downloading', 'ready', 'installing']);
+});
+
+test('a failed check can be retried and an empty feed never starts a download', async () => {
+  let checks = 0;
+  const updater = Object.assign(new EventEmitter(), {
+    async checkForUpdates() {
+      if (++checks === 1) throw new Error('Offline');
+      return { isUpdateAvailable: false };
+    },
+    downloadUpdate: () => assert.fail('Unexpected download')
+  });
+  const updates = createUpdates({ enabled: true, loadUpdater: () => updater, notify() {} });
+  assert.equal(await updates.check(), 'error');
+  assert.equal(await updates.check(), 'current');
+});
