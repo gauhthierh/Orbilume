@@ -57,19 +57,25 @@ jobs:
             fi
           fi
           if [[ "$release_requested" != true ]]; then
-            echo "matrix=$full_matrix" >> "$GITHUB_OUTPUT"
+            matrix=$full_matrix
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$WINDOWS_ONLY" == true ]]; then matrix=$windows_matrix; fi
+            echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-          highest=$(printf '%s\n' "$published" | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -n 1)
+          versions=$(printf '%s\n' "$published" | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p')
+          if [[ "$version" == 0.* ]]; then
+            versions=$(printf '%s\n' "$versions" | sed -n '/^0\./p')
+          fi
+          highest=$(printf '%s\n' "$versions" | sort -V | tail -n 1)
           if [[ -n "$highest" && ( "$version" == "$highest" || "$(printf '%s\n' "$highest" "$version" | sort -V | tail -n 1)" != "$version" ) ]]; then
             if [[ "$GITHUB_EVENT_NAME" == push && "$version" == "$highest" ]]; then
               echo "matrix=$full_matrix" >> "$GITHUB_OUTPUT"
               echo "release=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            echo 'La version doit être supérieure à toutes les versions stables publiées.' >&2
+            echo 'La version doit être supérieure à les versions déjà publiées sur cette série.' >&2
             exit 1
           fi
           matrix=$full_matrix

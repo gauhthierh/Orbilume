@@ -97,6 +97,7 @@ app.once('browser-window-created', (_event, browser) => {
           win: { ...buildConfig.win, executableName: value === version ? productName : 'Orbilume Update Test' },
           directories: { output },
           nsis: { ...manifest.build.nsis, artifactName: 'Comet-Test-${version}.${ext}',
+            shortcutName: productName, uninstallDisplayName: productName,
             runAfterFinish: false, createDesktopShortcut: false, createStartMenuShortcut: false },
           publish: { provider: 'generic', url: `http://127.0.0.1:${server.address().port}/` }
         }
@@ -184,8 +185,10 @@ app.once('browser-window-created', (_event, browser) => {
   } finally {
     await app?.close().catch(() => {});
     server.close();
-    const uninstaller = path.join(installation, `Uninstall ${productName}.exe`);
-    if (fs.existsSync(uninstaller)) {
+    const uninstaller = fs.existsSync(installation) ? fs.readdirSync(installation)
+      .filter(name => /^Uninstall (?:Comet|Orbilume) Update Test.*\.exe$/i.test(name))
+      .map(name => path.join(installation, name)).find(file => fs.existsSync(file)) : null;
+    if (uninstaller) {
       const process = spawn(uninstaller, ['/S'], { windowsHide: true, stdio: 'ignore' });
       const [code] = await once(process, 'exit', { signal: AbortSignal.timeout(30000) });
       if (code !== 0) throw new Error(`Le programme de désinstallation a quitté avec le code ${code}.`);

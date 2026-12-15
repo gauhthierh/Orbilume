@@ -282,7 +282,7 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
         await checkpoint();
         await page.bringToFront();
       }
-      await applyLearningAction(page,action,{checkpoint});
+      await applyLearningAction(page,action,{checkpoint,requireVisibleTab:provider==='seven'});
     }
   });
   const attempted=new Set();let pending=null;
@@ -291,23 +291,27 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
     item.href===selected.href:item.title===selected.title&&item.href===selected.href;
   const timeout=dependencies.timeoutMs??20000;let deadline=Date.now()+timeout;
   diagnostics.transitions=[];
-  const opener = provider === 'seven' && !dependencies.read && options.onPageChange ? page : null;
-  let popup, openingSelected = false;
-  const capturePopup = opened => { if (openingSelected) popup ??= opened; };
+  let opener = provider === 'seven' && !dependencies.read && options.onPageChange ? page : null;
+  const pendingPopups = new Set();
+  let openingSelected = false;
+  const capturePopup = opened => { if (openingSelected) pendingPopups.add(opened); };
   opener?.on('popup', capturePopup);
   try {
     for (;;) {
       await checkpoint();
-      if (popup?.isClosed()) popup = undefined;
-      if (popup) {
+      for (const popup of pendingPopups) {
+        if (popup.isClosed()) { pendingPopups.delete(popup); continue; }
         const opened = new URL(popup.url());
-        if (opened.origin === 'https://user.7speaking.com' && /^\/(?:document|quiz\/news|professional-survival-kit|workshop\/linguistic-content\/grammar\/sheet)\/\d+(?:\/|$)/.test(opened.pathname)) {
-          page = popup;
-          openingSelected = false;
-          popup = undefined;
-          pending = null;
-          options.onPageChange(page);
-        }
+        if (opened.origin !== 'https://user.7speaking.com' ||
+            !/^\/(?:login|connexion)(?:\/|$)|^\/(?:document|quiz\/news|professional-survival-kit|workshop\/linguistic-content\/grammar\/sheet)\/\d+(?:\/|$)/.test(opened.pathname)) continue;
+        pendingPopups.delete(popup);
+        opener.off('popup', capturePopup);
+        opener = page = popup;
+        opener.on('popup', capturePopup);
+        openingSelected = false;
+        pending = null;
+        await options.onPageChange(page);
+        break;
       }
       let state;
       try{state=await read();}catch(error){
@@ -332,7 +336,7 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
         await wait(250);continue;
       }
       if(state.kind==='login'){
-        if(provider!=='seven'||!options.reauthenticate||reconnected){
+        if(!options.reauthenticate||reconnected){
           throw new Error('La session du site n’est pas connectée. Enregistrez le compte dans Studio ou terminez la connexion dans Comet.');
         }
         reconnected=true;
@@ -459,6 +463,9 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
     }
   } finally {
     opener?.off('popup', capturePopup);
+    await Promise.all([...pendingPopups].filter(tab => !tab.isClosed() &&
+      (tab.url() === 'about:blank' || new URL(tab.url()).origin === 'https://user.7speaking.com'))
+      .map(tab => tab.close().catch(() => {})));
   }
 }
 module.exports={readLearningNavigation,prepareLearningNavigation};

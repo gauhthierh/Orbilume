@@ -78,7 +78,16 @@ async function launchComet(executable, args) {
   return child;
 }
 
-async function readCometProcessState({ platform = process.platform, run = promisify(execFile) } = {}) {
+async function readCometProcessState({ platform = process.platform, env = process.env, run = promisify(execFile) } = {}) {
+  if (platform === 'win32') {
+    try {
+      const tasklist = path.win32.join(env.SystemRoot || 'C:\Windows', 'System32', 'tasklist.exe');
+      const filters = ['/FI', 'IMAGENAME eq comet.exe'];
+      if (env.USERDOMAIN && env.USERNAME) filters.push('/FI', 'USERNAME eq ' + env.USERDOMAIN + '\\' + env.USERNAME);
+      const { stdout } = await run(tasklist, [...filters, '/FO', 'CSV', '/NH'], { timeout: 3000, windowsHide: true });
+      return { running: /^"comet\.exe","\d+",/im.test(stdout), ports: [] };
+    } catch { return { running: null, ports: [] }; }
+  }
   if (platform !== 'darwin') return { running: false, ports: [] };
   try {
     const { stdout } = await run('/usr/bin/pgrep', ['-x', 'Comet'], { timeout: 2000 });
@@ -97,7 +106,7 @@ async function ensureCometRunning(report, options = {}) {
     env = process.env, cdpUrl: inputUrl = 'http://localhost:9222', userDataDir = env.COMET_USER_DATA_DIR,
     probe = isCDPReady, launch = launchComet, wait = sleep,
     timeoutMs = 45000, now = Date.now, progress = message => console.error(message),
-    platform = process.platform, processState = () => readCometProcessState({ platform })
+    platform = process.platform, processState = () => readCometProcessState({ platform, env })
   } = options;
   let cdpUrl;
   try { cdpUrl = normalizeCDPUrl(inputUrl); } catch (error) {
@@ -111,13 +120,16 @@ async function ensureCometRunning(report, options = {}) {
     progress('Comet est ouvert et la connexion locale est prête.');
     return;
   }
-  const state = platform === 'darwin' ? await processState() : { running: false, ports: [] };
+  const state = await processState();
   const port = Number(new URL(cdpUrl).port || '80');
   if (state.running && !state.ports.includes(port)) {
     // Sur Mac, fermer la dernière fenêtre ne quitte pas l'application.
     if (await probe(cdpUrl)) { report.startup.success = true; return; }
     report.startup.reason = 'restart_required';
-    throw Object.assign(new Error('Comet est déjà ouvert sans la connexion CDP demandée. Sur macOS, choisissez Comet > Quitter Comet (⌘Q), puis « Ouvrir / connecter Comet » dans Comet Studio. Fermer les fenêtres ne suffit pas.'), { code: 'COMET_RESTART_REQUIRED' });
+    const instruction = platform === 'darwin'
+      ? 'Sur macOS, choisissez Comet > Quitter Comet (⌘Q). Fermer les fenêtres ne suffit pas.'
+      : 'Quittez entièrement Comet depuis son menu, puis relancez la connexion dans Orbilume.';
+    throw Object.assign(new Error('Comet est déjà ouvert sans la connexion locale demandée. ' + instruction), { code: 'COMET_RESTART_REQUIRED' });
   }
   let child;
   if (!state.running) {

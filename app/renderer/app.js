@@ -60,6 +60,7 @@ const updateMessages = {
   checking: 'Recherche en cours…',
   'authentication-required': 'Le dépôt privé requiert un jeton GitHub de lecture sur ce PC. Consultez le guide de publication.',
   current: 'Vous utilisez la dernière version disponible.',
+  'different-series': 'La dernière release GitHub appartient à une autre série. Aucune mise à jour 0.x publiée comme dernière version.',
   downloading: 'Téléchargement de la mise à jour…',
   ready: 'Mise à jour téléchargée. Terminez les sessions avant de redémarrer.',
   installing: 'Redémarrage pour installer la mise à jour…',

@@ -70,3 +70,18 @@ test('private release checks wait for local authentication before loading the up
   assert.equal(loads, 1);
   assert.equal(updater.logger, null);
 });
+
+test('the 0.x channel ignores the legacy 2.x release and downloads its next 0.x release', async () => {
+  let version = '2.0.6';
+  let downloads = 0;
+  const updater = Object.assign(new EventEmitter(), {
+    async checkForUpdates() { return { isUpdateAvailable: true, updateInfo: { version } }; },
+    async downloadUpdate() { downloads++; }
+  });
+  const updates = createUpdates({ enabled: true, currentVersion: '0.9.1', loadUpdater: () => updater, notify() {} });
+  assert.equal(await updates.check(), 'different-series');
+  assert.equal(downloads, 0);
+  version = '0.9.2';
+  assert.equal(await updates.check(), 'ready');
+  assert.equal(downloads, 1);
+});

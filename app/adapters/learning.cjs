@@ -53,6 +53,8 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
   let transitions=0;
   let recoveredAt=-1;
   let stalledFeedback;
+  let recoveredSession = false;
+  let lastSevenActivity;
   const timeout=dependencies.timeoutMs??30000;
   const currentModule=()=>{
     const previous=report.levelNavigation?.module ?? report.navigation?.module;
@@ -66,23 +68,12 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
       throw new Error('Transition de l’évaluation non confirmée. Reprenez la tentative en cours dans Comet.');
     }
     const resumeModule=currentModule();
+    if (!resumeModule) throw new Error('Le module en cours ne peut pas être identifié. Choisissez-le dans Orbilume.');
     await checkpoint();
-    const previousPage=page;
-    const nextPage=await (dependencies.newLevelPage?.() ?? page.context().newPage());
-    try {
-      const response=await nextPage.goto(SITES.voltaire.home,{waitUntil:'domcontentloaded',timeout:20000});
-      if(response?.status()===429)throw new Error('Limite de requêtes du site atteinte (HTTP 429). Session arrêtée sans nouvelle tentative.');
-      options.onPageChange?.(nextPage);
-      if(/^\/login(?:\/|$)/.test(new URL(nextPage.url()).pathname)){
-        await ensureAuthenticated(nextPage,provider,{checkpoint,signal:options.signal,diagnostics:report.recoveryAuthentication={}});
-      }
-      await prepareLearningNavigation(nextPage,provider,{...options,resumeModule,checkpoint},report.levelNavigation={});
-      page=nextPage;
-    } catch (error) {
-      options.onPageChange?.(previousPage);
-      await nextPage.close().catch(()=>{});
-      throw error;
-    }
+    const response=await page.goto(SITES.voltaire.home,{waitUntil:'domcontentloaded',timeout:20000});
+    if(response?.status()===429)throw new Error('Limite de requêtes du site atteinte (HTTP 429). Session arrêtée sans nouvelle tentative.');
+    await options.reauthenticate?.();
+    await prepareLearningNavigation(page,provider,{...options,resumeModule,checkpoint},report.levelNavigation={});
   } : null);
   const closeAtNavigationStop=()=>{
     if(report.levelNavigation?.status!=='paused')return false;
@@ -97,9 +88,30 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
     await checkpoint();
     if(!dependencies.read&&!matchesSite(page.url(),provider))throw new Error('La page a quitté le site sélectionné. Session arrêtée.');
     let quizId;try{quizId=new URL(page.url()).pathname.match(/^\/(?:document|quiz\/news)\/(\d+)/)?.[1];}catch{}
+    if (provider === 'seven' && quizId) lastSevenActivity = page.url();
     let state=await read(cache.get(quizId)||null);
     if (state.kind === 'unsupported' && options.skipUnsupported && !pending) {
       return { status: 'skipped', reason: state.message };
+    }
+    if (state.kind === 'blocked' && state.key?.endsWith(':session-expired') && !pending && !recoveredSession) {
+      if (provider === 'voltaire' && currentModule() && reopenLevel && !report.navigation?.assessment &&
+          !report.navigation?.timedAssessment && !/^\/evaluation(?:\/|$)/.test(new URL(page.url()).pathname)) {
+        recoveredSession = true;
+        await reopenLevel();
+        if (closeAtNavigationStop()) return;
+      } else if (provider === 'seven' && lastSevenActivity && options.reauthenticate) {
+        recoveredSession = true;
+        await options.reauthenticate();
+        await checkpoint();
+        if (page.url() !== lastSevenActivity) {
+          const response=await page.goto(lastSevenActivity,{waitUntil:'domcontentloaded',timeout:20000});
+          if(response?.status()===429)throw new Error('Limite de requêtes du site atteinte (HTTP 429).');
+        }
+      }
+      if (recoveredSession) {
+        cache.clear(); attempted.clear(); observed = null; lastProgress = Date.now();
+        continue;
+      }
     }
     if(state.kind==='blocked'||state.kind==='unsupported')throw new Error(state.message);
     if(state.kind==='quiz-data'){
@@ -372,7 +384,9 @@ async function run(provider,options={}) {
     options.signal?.throwIfAborted();
     if(networkError)throw networkError;
     if(page?.isClosed())throw new Error("L’onglet "+site.name+" a été fermé. Rouvrez l’entraînement pour reprendre la session.");
-    if(page&&!matchesSite(page.url(),provider))throw new Error('La page a quitté le site sélectionné. Connectez-vous au site dans Comet.');
+    if(page&&!matchesSite(page.url(),provider)&&!trustedUrl(page.url(),provider,{login:true,microsoft:true})){
+      throw new Error('La page a quitté le site sélectionné. Connectez-vous au site dans Comet.');
+    }
   };
   try{
     await checkpoint();options.onProgress?.({phase:'connection',message:'Connexion à '+site.name+'…'});
@@ -383,10 +397,11 @@ async function run(provider,options={}) {
     const foundPages=()=>browser.contexts().flatMap(c=>c.pages()).filter(p=>!p.isClosed()&&(matchesSite(p.url(),provider)||(provider==='voltaire'&&trustedUrl(p.url(),provider,{login:true}))));
     // A cold start restores tabs asynchronously. Reuse the site's new tab
     // instead of racing it with a second portal/session.
-    let pages = allActivities ? [] : foundPages();
-    if(!allActivities && report.startup?.started&&!pages.length){
+    const startPages = () => allActivities ? foundPages().filter(p => p.url() === site.home) : foundPages();
+    let pages = allActivities && !report.startup?.started ? [] : startPages();
+    if(report.startup?.started&&!pages.length){
       const restored=Date.now()+5000;
-      do{await checkpoint();await delay(100,undefined,{signal:options.signal});pages=foundPages();}while(!pages.length&&Date.now()<restored);
+      do{await checkpoint();await delay(100,undefined,{signal:options.signal});pages=startPages();}while(!pages.length&&Date.now()<restored);
     }
     if(pages.length>1){
       const choices=await Promise.all(pages.map(async(p,index)=>{
@@ -412,13 +427,17 @@ async function run(provider,options={}) {
       const deadline=Date.now()+10000;
       do {page=browser.contexts().flatMap(c=>c.pages()).find(p=>p.url()===marker);if(page)break;await delay(100,undefined,{signal:options.signal});} while(Date.now()<deadline);
       if(!page)throw new Error('Onglet du connecteur introuvable.');
-      if (allActivities) ownedPages.add(page);
+      ownedPages.add(page);
       const response = await page.goto(site.home,{waitUntil:'domcontentloaded',timeout:30000});
       if (response?.status() === 429) throw new Error('Limite de requêtes du site atteinte (HTTP 429).');
     }
     const authenticate=diagnostics=>ensureAuthenticated(page,provider,{diagnostics,checkpoint:async()=>{
       await options.checkpoint?.();options.signal?.throwIfAborted();if(networkError)throw networkError;
     },signal:options.signal});
+    const reauthenticate = async () => {
+      options.onProgress?.({phase:'connection',message:'Reconnexion à '+site.name+' dans le même onglet…'});
+      await authenticate(report.authenticationRecovery = {});
+    };
     await authenticate(report.authentication={});
     await checkpoint();
     options.onProgress?.({phase:'instructions',message:'Lecture de la page '+site.name+'…'});
@@ -430,7 +449,6 @@ async function run(provider,options={}) {
     page.on('response',onResponse);
     if (allActivities) {
       let first = true;
-      const reauthenticate = provider === 'seven' ? () => authenticate(report.authenticationRecovery = {}) : undefined;
       await runLearningActivities(() => page, provider, { ...options, checkpoint, onPageChange, reauthenticate }, report, {
         openCatalog: async () => {
           if (first) { first = false; return; }
@@ -449,32 +467,35 @@ async function run(provider,options={}) {
         const catalog=provider==='seven'?site.home:new URL('/selection-module',page.url()).href;
         await checkpoint();await page.goto(catalog,{waitUntil:'domcontentloaded',timeout:20000});
       }
-      const reauthenticate=provider==='seven'?async()=>{
-        options.onProgress?.({phase:'connection',message:'La connexion 7Speaking a expiré pendant l’ouverture de l’activité. Reconnexion…'});
-        await authenticate(report.authenticationRecovery={});
-      }:undefined;
       await prepareLearningNavigation(page,provider,{...options,checkpoint,reauthenticate,onPageChange},report.navigation={});
     }
-    function onPageChange(nextPage) {
+    async function onPageChange(nextPage) {
       if(nextPage===page)return;
-      page.off('response',onResponse);
+      const previous = page;
+      previous.off('response',onResponse);
       page=nextPage;
-      if (allActivities) ownedPages.add(page);
-      page.on('response',onResponse);
+      ownedPages.add(nextPage);
+      nextPage.on('response',onResponse);
+      // A popup can replace a tab opened by Orbilume. Keep personal tabs intact.
+      if (ownedPages.has(previous)) {
+        await previous.close().catch(() => {});
+        if (previous.isClosed()) ownedPages.delete(previous);
+      }
     }
     if(report.navigation?.status==='paused'){
       report.stoppedAtTransition=true;
       report.stopReason=report.navigation.reason;
       options.onProgress?.({phase:'navigation',message:report.navigation.message,exercisesCompleted:0});
     }else{
-      await runLearningLoop(page,provider,{...options,checkpoint,onPageChange},report);
+      await runLearningLoop(page,provider,{...options,checkpoint,onPageChange,reauthenticate},report);
     }
     report.status='success';
   }catch(error){report.status=isCancellation(options.signal,error)?'cancelled':'error';report.error=error.message;}
   finally {
     if (onResponse) page?.off('response', onResponse);
     if (targetId && !page) await session.send('Target.closeTarget', { targetId }).catch(() => {});
-    await Promise.all([...ownedPages].filter(tab => !tab.isClosed()).map(tab => tab.close().catch(() => {})));
+    await Promise.all([...ownedPages].filter(tab => !tab.isClosed() && (allActivities || tab !== page))
+      .map(tab => tab.close().catch(() => {})));
     await session?.detach().catch(() => {});
     await browser?.close().catch(() => {});
     report.finishedAt = new Date().toISOString();

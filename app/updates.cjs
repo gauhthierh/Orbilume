@@ -1,6 +1,6 @@
 'use strict';
 
-function createUpdates({ enabled, loadUpdater, canInstall, notify, hasAccess = () => true }) {
+function createUpdates({ enabled, loadUpdater, canInstall, notify, hasAccess = () => true, currentVersion }) {
   let state = enabled ? 'idle' : 'disabled';
   let updater;
   const setState = value => { state = value; notify(value); };
@@ -27,6 +27,8 @@ function createUpdates({ enabled, loadUpdater, canInstall, notify, hasAccess = (
       const result = await updater.checkForUpdates();
       if (!result?.isUpdateAvailable) {
         setState('current');
+      } else if (currentVersion?.startsWith('0.') && !/^0\.\d+\.\d+$/.test(result.updateInfo?.version || '')) {
+        setState('different-series');
       } else {
         setState('downloading');
         await updater.downloadUpdate();

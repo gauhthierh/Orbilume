@@ -67,6 +67,7 @@ else {
     const updateConfig = path.join(process.resourcesPath || '', 'app-update.yml');
     const automaticInstall = process.platform === 'win32';
     updates = createUpdates({
+      currentVersion: app.getVersion(),
       enabled: app.isPackaged && !process.env.COMET_STUDIO_TEST_DATA &&
         (process.platform !== 'linux' || Boolean(process.env.APPIMAGE)) &&
         fs.existsSync(updateConfig),

@@ -641,7 +641,20 @@ test('parallel catalogue connectors each clean up only the tab they created', as
     },
     detach: async () => {}
   }));
-  vm.runInContext('runLearningActivities=async(getPage,provider,options,report)=>{await options.checkpoint(); report.tab=getPage().url();}',fixture.context);
+  vm.runInContext(`
+    runLearningActivities=async(getPage,provider,options,report)=>{
+      await options.checkpoint();
+      report.tab=getPage().url();
+      if(provider!=='seven')return;
+      const previous=getPage();
+      let closed=false;
+      const popup={url:()=> 'https://user.7speaking.com/document/37',isClosed:()=>closed,on(){},off(){},close:async()=>{closed=true;}};
+      report.popup=popup;
+      await options.onPageChange(popup);
+      report.previousClosed=previous.isClosed();
+      report.popupSelected=getPage()===popup;
+    };
+  `,fixture.context);
   const options = { settings: { startMode: 'all' } };
   const [seven, voltaire] = await Promise.all([fixture.run('seven', options), fixture.run('voltaire', options)]);
   assert.equal(seven.status, 'success');
@@ -650,4 +663,7 @@ test('parallel catalogue connectors each clean up only the tab they created', as
   assert.equal(voltaire.tab, 'https://compte.groupe-voltaire.fr/');
   assert.equal(created.length, 2);
   assert.ok(created.every(tab => tab.isClosed()));
+  assert.equal(seven.previousClosed,true);
+  assert.equal(seven.popupSelected,true);
+  assert.equal(seven.popup.isClosed(),true);
 });

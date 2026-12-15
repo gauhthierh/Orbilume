@@ -1130,3 +1130,20 @@ test('connection to a tutorial does not require the Assistant panel', async () =
     require('playwright').chromium.connectOverCDP = original;
   }
 });
+
+test('assistant waits for complete structured JSON and ignores its prompt example', async () => {
+  const c = load();
+  const partial = '{"actions":[{"type":"command"';
+  const complete = '{"actions":[{"type":"command","command":"git status"}]}';
+  let reads = 0;
+  let sent = false;
+  let prompt;
+  const input = { waitFor: async () => {}, focus: async () => {}, fill: async text => { prompt = text; }, press: async () => { sent = true; } };
+  c.page = {
+    locator: selector => selector === 'body' ? { innerText: async () => sent ? prompt : '' } :
+      selector === 'pre code, pre' ? { allTextContents: async () => sent ? [++reads < 12 ? partial : complete] : [] } : { first: () => input },
+    getByRole: () => ({ isVisible: async () => false })
+  };
+  assert.equal(await vm.runInContext("requestAssistantSolution(page, 'exercise', 'git')", c), complete);
+  assert.ok(reads >= 12);
+});

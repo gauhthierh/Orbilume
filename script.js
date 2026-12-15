@@ -449,6 +449,25 @@ async function readExerciseInstructions(page, report, { timeoutMs = CONFIG.timeo
 // 6. REQUÊTE UNIQUE À L'ASSISTANT
 // ============================================================
 
+function findCompleteAssistantJson(blocks, response, prompt, format) {
+  const keys = format === 'git' ? ['actions', 'commands'] : [format === 'files' ? 'files' : 'answers'];
+  for (const text of [...blocks].reverse().concat(response)) {
+    const fenced = [...text.matchAll(/\x60\x60\x60(?:json)?\s*([\s\S]*?)\x60\x60\x60/gi)].map(match => match[1]);
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start !== -1 && end > start) fenced.push(text.slice(start, end + 1));
+    for (const candidate of fenced.reverse()) {
+      const json = candidate.trim();
+      if (!json || prompt.includes(json)) continue;
+      try {
+        const parsed = JSON.parse(json);
+        if (keys.some(key => Array.isArray(parsed?.[key]))) return json;
+      } catch { /* The response may still be streaming. */ }
+    }
+  }
+  return null;
+}
+
 async function requestAssistantSolution(pageAssistant, instructions, format = 'go') {
   checkCancellation();
   const input = pageAssistant
@@ -520,6 +539,8 @@ async function requestAssistantSolution(pageAssistant, instructions, format = 'g
   // Attendre une réponse nouvelle et stable, avec une échéance bornée.
   const deadline = performance.now() + CONFIG.assistantTimeoutMs;
   let previousResponse = '';
+  let structuredResponse;
+  const structured = ['json', 'git', 'files'].includes(format);
   let stableSince = performance.now();
   await wait(CONFIG.assistantWaitMs);
   while (performance.now() < deadline) {
@@ -531,7 +552,8 @@ async function requestAssistantSolution(pageAssistant, instructions, format = 'g
     // comme du texte ordinaire. Exclure l'énoncé envoyé et son code initial.
     const promptIndex = newText.lastIndexOf(prompt);
     if (promptIndex !== -1) newText = newText.slice(promptIndex + prompt.length);
-    const response = changed.join('\n') || newText;
+    structuredResponse = structured ? findCompleteAssistantJson(changed, newText, prompt, format) : null;
+    const response = structuredResponse || changed.join('\n') || newText;
     if (response !== previousResponse) {
       previousResponse = response;
       stableSince = performance.now();
@@ -539,11 +561,13 @@ async function requestAssistantSolution(pageAssistant, instructions, format = 'g
     const generating = await pageAssistant.getByRole('button', {
       name: /stop generating|stop response|arrêter la génération|arrêter la réponse/i
     }).isVisible().catch(() => false);
-    if (response && !generating && performance.now() - stableSince >= 3000) break;
+    if (response && (!structured || structuredResponse) && !generating && performance.now() - stableSince >= 3000) break;
     await wait(500);
   }
   if (performance.now() >= deadline) {
-    throw new Error('Délai dépassé en attendant la fin de la réponse Perplexity.');
+    throw Object.assign(new Error(structured
+      ? 'Perplexity n’a fourni aucun plan JSON complet dans le délai prévu.'
+      : 'Délai dépassé en attendant la fin de la réponse Perplexity.'), { code: 'ASSISTANT_RESPONSE_TIMEOUT' });
   }
 
   // Recherche prioritaire dans les blocs HTML.
@@ -556,9 +580,7 @@ async function requestAssistantSolution(pageAssistant, instructions, format = 'g
     .filter(text => text.includes('package main'))
     .at(-1);
 
-  if (format === 'json' || format === 'git' || format === 'files') {
-    return blocks.filter((text, index) => text !== previousBlocks[index]).at(-1) || previousResponse;
-  }
+  if (structured) return structuredResponse;
 
   if (goBlock) {
     return goBlock.trim();

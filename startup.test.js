@@ -24,6 +24,7 @@ test('closed browser is launched once, then CDP readiness is awaited', async () 
   let probes = 0;
   let launches = 0;
   await ensureCometRunning(report, {
+    processState: async () => ({ running: false, ports: [] }),
     cdpUrl: 'http://127.0.0.1:9233', executable: 'C:\\Comet with spaces\\comet.exe',
     probe: async () => ++probes === 3,
     launch: async (executable, args) => {
@@ -42,6 +43,7 @@ test('an unreachable CDP times out without killing or repeatedly relaunching Com
   let now = 0;
   let launches = 0;
   await assert.rejects(ensureCometRunning({}, {
+    processState: async () => ({ running: false, ports: [] }),
     executable: 'comet.exe', probe: async () => false,
     launch: async () => { launches++; }, now: () => now++, timeoutMs: 3, wait: async () => {}
   }), /ne répond pas/);
@@ -52,6 +54,7 @@ test('browser startup reports progress while waiting for the local connection', 
   let elapsed = 0;
   const messages = [];
   await ensureCometRunning({}, {
+    processState: async () => ({ running: false, ports: [] }),
     executable: 'comet.exe', probe: async () => elapsed >= 10000,
     launch: async () => {}, now: () => elapsed, timeoutMs: 12000,
     wait: async () => { elapsed += 5000; }, progress: message => messages.push(message)
@@ -69,7 +72,7 @@ test('automatic launch refuses a remote debug endpoint', () => {
 test('cold start opens the requested learning site and keeps YQuest as the CLI default',async()=>{
   for(const startUrl of ['https://compte.groupe-voltaire.fr/','https://user.7speaking.com/home']){
     let probes=0;const launches=[];
-    await ensureCometRunning({}, {startUrl,executable:'comet.exe',platform:'win32',progress:()=>{},
+    await ensureCometRunning({}, {startUrl,executable:'comet.exe',platform:'win32',progress:()=>{},processState:async()=>({running:false,ports:[]}),
       probe:async()=>++probes>1,launch:async(_exe,args)=>launches.push(args),wait:async()=>{}});
     assert.equal(launches.length,1);assert.equal(launches[0].at(-1),startUrl);
     assert.equal(launches[0].some(arg=>arg.includes('ynov.vimtails.fr')),false);
@@ -214,4 +217,12 @@ test('difficulty selects Facile before confirming and waits for dialog closure',
 test('no difficulty dialog means no extra action', async () => {
   const result = await selectDefaultDifficulty({ locator: () => ({ first: () => ({ isVisible: async () => false }) }) });
   assert.equal(result.detected, false);
+});
+
+test('Windows leaves an open Comet alone when its local connection is unavailable', async () => {
+  const report = {};
+  await assert.rejects(ensureCometRunning(report, { platform: 'win32', probe: async () => false,
+    processState: async () => ({ running: true, ports: [] }),
+    launch: async () => assert.fail('Comet already has a window') }), error => error.code === 'COMET_RESTART_REQUIRED');
+  assert.equal(report.startup.started, false);
 });

@@ -368,7 +368,7 @@ function readLearningPage({ provider, quiz = null, diagnostics = false, timedAss
     }
     return active.size === 1 ? active.values().next().value : null;
   };
-  if (evaluationPage && /mot ou le groupe de mots dont le sens est le plus proche/i.test(body)) {
+  if (/mot ou le groupe de mots dont le sens est le plus proche/i.test(body)) {
     const selector = 'div[tabindex="0"]';
     const exercise = activeEvaluation(roots, 'pick_out_nearest');
     if (!exercise || !Array.isArray(exercise.words)) {
@@ -383,7 +383,7 @@ function readLearningPage({ provider, quiz = null, diagnostics = false, timedAss
     }
     return result('unsupported', 'nearest:' + exercise.id, {message:'Le choix de vocabulaire de l’évaluation ne peut pas être ciblé sans ambiguïté.'});
   }
-  if (evaluationPage && /cliquez sur l'anomalie identifiée/i.test(norm(body))) {
+  if (/cliquez sur l'anomalie identifiée/i.test(norm(body))) {
     const exercise = activeEvaluation(roots, 'email_pick_out_one');
     if (!exercise || !Array.isArray(exercise.options)) {
       return result('waiting', 'email-choice-loading', {message:'Attente des choix du courriel affiché.'});
@@ -395,7 +395,7 @@ function readLearningPage({ provider, quiz = null, diagnostics = false, timedAss
     if (choices.length === 1) return result('answer', key, {actions:[{type:'click',...target('div[tabindex="0"]',choices[0])}]});
     return result('unsupported', key, {message:'Le choix du courriel ne peut pas être ciblé sans ambiguïté.'});
   }
-  if (evaluationPage && /carré de choix/i.test(body)) {
+  if (/carré de choix/i.test(body)) {
     const exercise = activeEvaluation(roots, 'pick_out_one');
     if (!exercise || !Array.isArray(exercise.words)) {
       return result('waiting', 'square-choice-loading', {message:'Attente du carré de choix de l’évaluation.'});
@@ -410,7 +410,7 @@ function readLearningPage({ provider, quiz = null, diagnostics = false, timedAss
     }
     return result('unsupported', key, {message:'Le carré de choix ne peut pas être ciblé sans ambiguïté.'});
   }
-  if (evaluationPage && /ce courriel professionnel va être envoyé/i.test(body)) {
+  if (/ce courriel professionnel va être envoyé/i.test(body)) {
     const selector = 'span[data-testid="span"][tabindex="0"]';
     const spans = items(selector);
     const exercise = activeEvaluation([...spans, ...roots], 'click_on_email');
@@ -583,7 +583,7 @@ function isUnsentLearningAction(error) {
   return ['TARGET_NOT_REACHABLE', 'LEARNING_TARGET_CHANGED'].includes(error?.code);
 }
 
-async function applyLearningAction(page, action, { checkpoint = async () => {} } = {}) {
+async function applyLearningAction(page, action, { checkpoint = async () => {}, requireVisibleTab = false } = {}) {
   const timeout = 5000;
   const locator = page.locator(action.selector).nth(action.index);
   let control;
@@ -596,7 +596,8 @@ async function applyLearningAction(page, action, { checkpoint = async () => {} }
   }
   try {
     const verify = async () => {
-      const reason = await control.evaluate((el, expected) => {
+      const reason = await control.evaluate((el, { expected, requireVisibleTab }) => {
+        if (requireVisibleTab && document.visibilityState === 'hidden') return 'L’onglet du catalogue est passé en arrière-plan.';
         const changed = !el.isConnected || !el.getClientRects().length ||
           el.closest('[hidden],[aria-hidden="true"],[inert]') ||
           (el.innerText || el.textContent || '').trim() !== expected.text ||
@@ -624,7 +625,7 @@ async function applyLearningAction(page, action, { checkpoint = async () => {} }
           }
           return 'Le module a changé avant le clic.';
         }
-      }, action);
+      }, { expected: action, requireVisibleTab });
       if (reason) throw Object.assign(new Error(reason), { code: 'LEARNING_TARGET_CHANGED' });
     };
     await checkpoint();

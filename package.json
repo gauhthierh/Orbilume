@@ -1,6 +1,6 @@
 {
   "name": "comet-studio",
-  "version": "0.9.1",
+  "version": "0.9.3",
   "private": true,
   "main": "app/main.cjs",
   "scripts": {

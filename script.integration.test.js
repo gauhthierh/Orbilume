@@ -71,9 +71,9 @@ test('Voltaire continues from the earned-rule modal above the correction', async
   } finally {await page?.close();await browser.close();}
 });
 
-for(const scenario of ['empty level menu','stalled feedback'])test('Voltaire resumes the same module in a fresh tab after '+scenario, async () => {
+for(const scenario of ['empty level menu','stalled feedback','expired login'])test('Voltaire resumes the same module in the same tab after '+scenario, async () => {
   const {runLearningLoop}=require('./app/adapters/learning.cjs');
-  const browser=await connectFixtureBrowser();let page,resumed;
+  const browser=await connectFixtureBrowser();let page;
   const host='https://apprentissage.appli3.projet-voltaire.fr';
   const portal='https://compte.groupe-voltaire.fr';
   const setup=async target => {
@@ -82,7 +82,7 @@ for(const scenario of ['empty level menu','stalled feedback'])test('Voltaire res
       route.fulfill({contentType:'text/html; charset=utf-8',body:'<section><h2>Projet Voltaire</h2><a href="/user/universe/1/tool/pv/ws/apprentissage">Entraînement</a></section>'}));
     await target.route(host+'/**', route=>{
       const pathname=new URL(route.request().url()).pathname;
-      const body=pathname==='/niveaux'?'<p>☰</p>':pathname==='/selection-module'?`
+      const body=pathname==='/redirection'?'<p>Connexion perdue</p>':pathname==='/niveaux'?'<p>☰</p>':pathname==='/selection-module'?`
         <section><h2>Supérieur</h2><button onclick="sessionStorage.setItem('wrongModule','yes')">Continuer</button></section>
         <section><h2>Orthotypographie</h2><button onclick="location.href='/exercice/2'">Continuer</button></section>`
         :pathname==='/exercice/2'?`
@@ -93,31 +93,35 @@ for(const scenario of ['empty level menu','stalled feedback'])test('Voltaire res
             }};
           </script>`
         :scenario==='empty level menu'?`<p>Vous avez réussi ce niveau.</p><button onclick="location.href='/niveaux'">Retour au menu</button>`
-        :`<p>Correction de la phrase précédente.</p><button onclick="window.nextClicks=(window.nextClicks||0)+1">Suivant</button>`;
+        :`<p>Correction de la phrase précédente.</p><button onclick="sessionStorage.setItem('nextClicks', Number(sessionStorage.getItem('nextClicks') || 0) + 1)">Suivant</button>`;
       return route.fulfill({ contentType:'text/html; charset=utf-8', body });
     });
   };
   try {
     page=await browser.contexts()[0].newPage();
     await setup(page);
-    await page.goto(host+'/exercice');
+    const initialTabs = browser.contexts()[0].pages().slice();
+    await page.goto(host+(scenario==='expired login'?'/redirection':'/exercice'));
     const report={exercisesCompleted:0,actions:[],navigation:{selected:'Orthotypographie'}};
     await runLearningLoop(page,'voltaire',{maxUnits:1},report,{
       timeoutMs:800,
-      wait:ms=>ms>=1000?undefined:new Promise(r=>setTimeout(r,ms)),
-      newLevelPage:async()=>{resumed=await browser.contexts()[0].newPage();await setup(resumed);return resumed;}
+      wait:ms=>ms>=1000?undefined:new Promise(r=>setTimeout(r,ms))
     });
     assert.equal(report.levelNavigation.selected,'Orthotypographie');
     assert.equal(report.answersConfirmed,1);
-    assert.equal(await resumed.evaluate(()=>sessionStorage.getItem('wrongModule')),null);
-    if(scenario==='empty level menu'){
-      assert.equal(report.levelsCompleted,1);
-      assert.equal(new URL(page.url()).pathname,'/niveaux');
-    }else{
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('wrongModule')),null);
+    const remaining = browser.contexts()[0].pages();
+    const extra = remaining.filter(tab => !initialTabs.includes(tab)).map(tab => tab.url());
+    // Comet may attach its own sidecar or first-run page asynchronously.
+    assert.deepEqual(extra.filter(url => !url.startsWith('chrome://perplexity-onboarding/') && !url.startsWith('https://www.perplexity.ai/sidecar?')), []);
+    assert.ok(initialTabs.every(tab => remaining.includes(tab)));
+    assert.equal(new URL(page.url()).pathname,'/exercice/2');
+    if(scenario==='empty level menu') assert.equal(report.levelsCompleted,1);
+    if(scenario==='stalled feedback'){
       assert.equal(report.actions.filter(action=>action.type==='transition-recovery').length,1);
-      assert.equal(await page.evaluate(()=>window.nextClicks),1);
+      assert.equal(await page.evaluate(()=>sessionStorage.getItem('nextClicks')),'1');
     }
-  } finally {await resumed?.close();await page?.close();await browser.close();}
+  } finally {await page?.close();await browser.close();}
 });
 
 test('Voltaire identifies a 100% module card with no button and leaves other modules untouched',async()=>{
@@ -1017,6 +1021,30 @@ test('7Speaking opens the reachable copy when a clipped carousel contains the sa
   } finally { await page?.close(); await browser.close(); }
 });
 
+test('7Speaking authenticates in the opened login tab instead of creating another', async () => {
+  const { prepareLearningNavigation } = require('./app/adapters/learning-navigation.cjs');
+  const browser = await connectFixtureBrowser();
+  let original, active;
+  try {
+    original = await browser.contexts()[0].newPage();
+    await original.goto('https://user.7speaking.com/home');
+    await original.setContent('<div class="carousel__items"><button role="button" class="MuiButtonBase-root" onclick="window.open(\'/login\', \'_blank\')">Entretien Vidéo 20min</button></div>');
+    let authentications = 0;
+    await prepareLearningNavigation(original, 'seven', {
+      onPageChange: page => { active = page; },
+      reauthenticate: async () => {
+        assert.ok(active && active !== original);
+        assert.equal(new URL(active.url()).pathname, '/login');
+        authentications++;
+        await active.goto('https://user.7speaking.com/document/37');
+      }
+    });
+    assert.equal(authentications, 1);
+    assert.equal(new URL(active.url()).pathname, '/document/37');
+    assert.equal(original.isClosed(), false);
+  } finally { await active?.close(); await original?.close(); await browser.close(); }
+});
+
 test('7Speaking opens an exact video from global search results', async () => {
   const { prepareLearningNavigation } = require('./app/adapters/learning-navigation.cjs');
   const browser = await connectFixtureBrowser();
@@ -1031,13 +1059,13 @@ test('7Speaking opens an exact video from global search results', async () => {
   } finally { await page?.close(); await browser.close(); }
 });
 
-test('Voltaire identifies the visible synonym and one explicitly marked email anomaly', async () => {
+test('Voltaire identifies the visible synonym and email anomaly during regular training', async () => {
   const { readLearningPage } = require('./app/adapters/learning-page.cjs');
   const browser = await connectFixtureBrowser();
   let page;
   try {
     page = await browser.contexts()[0].newPage();
-    await page.goto('https://apprentissage.appli3.projet-voltaire.fr/evaluation');
+    await page.goto('https://apprentissage.appli3.projet-voltaire.fr/exercice');
     await page.setContent(`<p>Cliquez sur le mot ou le groupe de mots dont le sens est le plus proche.</p>
       <b>Adjacent</b><div tabindex="0">Supposé</div><div tabindex="0">Voisin</div>`);
     await page.evaluate(() => {

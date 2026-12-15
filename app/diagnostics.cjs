@@ -11,8 +11,8 @@ async function diagnose(input) {
   const cdp = await isCDPReady(settings.cdpUrl);
   const state = !cdp ? await readCometProcessState() : { running: true };
   const connectionMessage = cdp ? 'Le navigateur répond sur ' + settings.cdpUrl + '.'
-    : process.platform === 'darwin' && state.running
-      ? 'Quittez entièrement Comet avec ⌘Q, puis utilisez « Ouvrir / connecter Comet ». Fermer les fenêtres ne suffit pas.'
+    : state.running
+      ? (process.platform === 'darwin' ? 'Quittez entièrement Comet avec ⌘Q.' : 'Quittez entièrement Comet depuis son menu.') + ' Utilisez ensuite « Ouvrir / connecter Comet ».'
       : 'Utilisez « Ouvrir / connecter Comet » dans Bien démarrer.';
   let gofmt = false;
   try {
