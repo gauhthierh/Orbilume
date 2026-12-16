@@ -14,7 +14,7 @@ Les installateurs incluent Electron et Node.js. Vous pouvez télécharger les ve
 
 ### Première installation sous Windows
 
-1. Double-cliquez sur `Orbilume-Setup-0.9.5-x64.exe` et choisissez le dossier d’installation. L’installateur crée le raccourci **Orbilume**. Electron, Node.js et les bibliothèques nécessaires au fonctionnement d’Orbilume sont déjà inclus.
+1. Double-cliquez sur `Orbilume-Setup-0.9.6-x64.exe` et choisissez le dossier d’installation. L’installateur crée le raccourci **Orbilume**. Electron, Node.js et les bibliothèques nécessaires au fonctionnement d’Orbilume sont déjà inclus.
 2. Si Comet est absent des dossiers d’installation habituels, l’installateur lance automatiquement son téléchargement et son installation via WinGet. Cette étape demande une connexion Internet. Suivez les éventuelles demandes du programme d’installation de Perplexity. Si WinGet est indisponible ou échoue, l’installateur propose d’ouvrir la [page officielle de Comet](https://www.perplexity.ai/comet). La démonstration reste accessible après l’installation d’Orbilume.
 3. Lancez **Orbilume**, ouvrez **Intégrations** et essayez **Terrain d’essai**. Pour une session réelle, choisissez votre intégration et connectez le compte correspondant dans Comet. Les vérifications supplémentaires du site, comme un CAPTCHA ou une double authentification, se terminent dans le navigateur.
 
@@ -30,7 +30,7 @@ Sous Windows, Orbilume vérifie le canal au démarrage puis toutes les cinq minu
 
 ### Mode AFK
 
-Choisissez un site, sélectionnez **AFK**, puis indiquez une durée en minutes ou en heures. Orbilume ouvre un onglet en arrière-plan et actualise l’accueil toutes les cinq minutes. Le mode s’arrête à l’échéance, à la fermeture de l’onglet ou si le site demande de se reconnecter. L’arrêt ferme l’onglet AFK. Ce mode ne lance aucun exercice.
+Choisissez un site, sélectionnez **AFK**, puis indiquez une durée en minutes ou en heures. Orbilume ouvre un onglet en arrière-plan et actualise l’accueil toutes les cinq minutes. Si le site demande une connexion, l’onglet reste ouvert et l’actualisation attend la reconnexion. Le mode s’arrête à l’échéance ou à la fermeture de l’onglet. L’arrêt ferme l’onglet AFK. Ce mode ne lance aucun exercice.
 
 Pour 7Speaking avec un compte Ynov, terminez le SSO dans Comet avant de lancer la session. Si votre établissement vous a fourni un identifiant 7Speaking de type `ynov_XX1234`, vous pouvez l’utiliser dans **Comptes enregistrés**.
 
@@ -191,3 +191,9 @@ Les versions distribuées doivent être testées sur les systèmes correspondant
 ### Mises à jour depuis GitHub
 
 L’installateur Windows utilise les versions publiées dans **GitHub Releases**. Le [guide de publication](docs/PUBLICATION.md) décrit le build Windows, la publication après un push sur `main` et le contrôle du canal public.
+
+## Signalement d’erreurs
+
+Le signalement est activé par défaut dans la version installée. Pour le couper, ouvrez **Réglages → Signalement d’erreurs** et décochez **Envoyer les erreurs techniques à Sentry**. Ce choix est conservé après redémarrage et annule les requêtes en cours.
+
+Chaque événement contient l’heure, la version d’Orbilume, la famille du système, le composant, l’intégration et une catégorie d’erreur prédéfinie. Sentry regroupe ainsi les incidents similaires. Orbilume n’envoie ni comptes, ni identifiants d’installation, ni URL consultées, ni captures, ni textes d’exercices, ni rapports détaillés. Le projet Sentry est privé et configuré pour écarter les adresses IP et les données de localisation des événements. Les rapports complets restent accessibles dans l’historique local.

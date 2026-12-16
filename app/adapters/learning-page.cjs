@@ -467,7 +467,10 @@ function readLearningPage({ provider, quiz = null, diagnostics = false, timedAss
       try { scan(value[name], depth + 1); } catch {}
     }
   };
-  for (const { el } of roots.slice(0, 80)) {
+  const isBoard = /cliquer\s*\/\s*déposer/i.test(body);
+  const cardSelector = '[data-testid="html"], [tabindex="0"], button, [role="button"], [draggable="true"]';
+  const dataRoots = isBoard ? items(cardSelector) : roots;
+  for (const { el } of dataRoots.slice(0, 120)) {
     const key = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
     let fiber = el[key]; const seen = new Set();
     while (fiber && !seen.has(fiber) && seen.size < 80) {
@@ -479,61 +482,121 @@ function readLearningPage({ provider, quiz = null, diagnostics = false, timedAss
       fiber = fiber.return;
     }
   }
-  if (/cliquer\s*\/\s*déposer/i.test(body)) {
-    const zoneSelector = 'div,section,header,label,h2,h3,h4,[role="group"],[data-testid]';
-    const cardSelector = '[data-testid="html"], div[tabindex="0"], button, [role="button"], [draggable="true"]';
+  if (isBoard) {
+    const zoneSelector = 'div,span,section,header,label,h2,h3,h4,[role="group"],[data-testid]';
+    const headingLabel = value => norm(value).replace(/[–—−‑‐]/g, '-').replace(/\s*-\s*/g, '-');
     const zoneItems = items(zoneSelector);
     const cardItems = items(cardSelector);
-    const labels = list => {
+    const labels = (list, normalize = norm) => {
       const map = new Map();
       for (const item of list) {
-        const label = norm(item.el.innerText);
+        const label = normalize(item.el.innerText);
         if (!label || label.length > 200) continue;
         if (!map.has(label)) map.set(label, []);
         map.get(label).push(item);
       }
       return map;
     };
-    const zoneLabels = labels(zoneItems);
+    const zoneLabels = labels(zoneItems, headingLabel);
     const cardLabels = labels(cardItems);
     const leafMatches = (map, label) => {
       const exact = map.get(label) || [];
       return exact.filter(item => !exact.some(other => other !== item && item.el.contains(other.el)));
     };
+    const cardMatches = (label, zones) => {
+      const exact = leafMatches(cardLabels, label).filter(({el}) => !zones.some(zone => zone.el.contains(el)));
+      if (exact.length < 2) return exact;
+      const actionable = exact.filter(({el}) => {
+        for (let node = el, depth = 0; node && depth < 5; node = node.parentElement, depth++) {
+          const key = Object.keys(node).find(property => property.startsWith('__reactProps$'));
+          if (typeof node[key]?.onClick === 'function') return true;
+          if (norm(node.innerText) !== label) break;
+        }
+        return false;
+      });
+      if (actionable.length === 1) return actionable;
+      return exact.filter(({el}) => {
+        const rect = el.getBoundingClientRect();
+        const point = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return el.contains(point);
+      });
+    };
     const tokens = (zone, label) => leafMatches(cardLabels, label).filter(({el}) => zone.el.contains(el));
+    const hasCard = (zones, word) => zones.some(zone => tokens(zone, word).length) || cardMatches(word, zones).length === 1;
     const findZone = heading => {
       const explicit = zoneItems.filter(({el}) => el.matches('.r-vacyoi,[data-dropzone],[data-droppable-id]'));
       const headings = leafMatches(zoneLabels, heading);
-      const labelled = explicit.filter(({el}) => norm(el.getAttribute('aria-label')) === heading ||
-         norm([...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join(' ')) === heading ||
+      const labelled = explicit.filter(({el}) => headingLabel(el.getAttribute('aria-label')) === heading ||
+         headingLabel([...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join(' ')) === heading ||
          headings.some(item => el.contains(item.el)));
       if (labelled.length) return labelled.length === 1 ? labelled[0] : null;
       const adjacent = explicit.filter(({el}) => headings.some(item => el.previousElementSibling?.contains(item.el)));
       if (adjacent.length === 1) return adjacent[0];
       const candidates = new Set();
       for (const {el} of leafMatches(zoneLabels, heading)) {
-        for (let title = el; title && norm(title.innerText) === heading; title = title.parentElement) {
+        for (let title = el; title && headingLabel(title.innerText) === heading; title = title.parentElement) {
           const sibling = title.nextElementSibling;
-          if (!sibling || !visible(sibling)) continue;
+          if (!sibling || !visible(sibling) || sibling.getBoundingClientRect().height < 48) {
+            const row = title.parentElement;
+            const nextRow = row?.nextElementSibling;
+            if (!nextRow || row.childElementCount < 2 || row.childElementCount !== nextRow.childElementCount) continue;
+            const index = [...row.children].indexOf(title);
+            const zone = nextRow.children[index];
+            const headingRect = title.getBoundingClientRect();
+            const rect = zone.getBoundingClientRect();
+            const center = headingRect.left + headingRect.width / 2;
+            if (visible(zone) && rect.height >= 48 && rect.width >= 64 && rect.top >= headingRect.bottom - 4 &&
+                center >= rect.left && center <= rect.right) {
+              const targets = explicit.filter(({el}) => zone === el || zone.contains(el));
+              if (targets.length < 2) candidates.add(targets[0]?.el || zone);
+            }
+            continue;
+          }
           const rect = sibling.getBoundingClientRect();
           const titleRect = title.getBoundingClientRect();
           if (rect.height >= 48 && rect.width >= 64 && rect.top >= titleRect.bottom - 4 &&
-              rect.left <= titleRect.right && rect.right >= titleRect.left) candidates.add(sibling);
+              rect.left <= titleRect.right && rect.right >= titleRect.left) {
+            candidates.add(sibling);
+            break;
+          }
         }
       }
       return candidates.size === 1 ? zoneItems.find(item => candidates.has(item.el)) : null;
     };
     const layouts = [...exercises.values()].flatMap(ex => {
       if (ex.type !== 'drag_and_drop' || !Array.isArray(ex.columns) || ex.columns.length < 2) return [];
-      const zones = ex.columns.map(col => findZone(norm(col.instruction)));
+      const zones = ex.columns.map(col => findZone(headingLabel(col.instruction)));
       if (zones.some(zone => !zone) || new Set(zones).size !== zones.length) return [];
-      const expected = ex.columns.flatMap((col, column) => (col.words || []).map(word => ({ word: norm(word), column })));
-      if (!expected.length || new Set(expected.map(item => item.word)).size !== expected.length) return [];
-      if (expected.some(({word}) => leafMatches(cardLabels, word).length !== 1)) return [];
+      const dictionary = ex.columns.flatMap((col, column) => (Array.isArray(col.words) ? col.words : []).map(word => ({ word: norm(typeof word === 'string' ? word : word?.text), column })));
+      const expected = dictionary.filter(({word}) => word && hasCard(zones, word));
+      const displayed = Number.isInteger(ex.displayCount) && ex.displayCount > 0 ? ex.displayCount : dictionary.length;
+      if (!expected.length || expected.length !== displayed || new Set(expected.map(item => item.word)).size !== expected.length) return [];
       return [{ex, zones, expected}];
     });
     const active = layouts.filter(({ex}) => currentExercises.has(exerciseKey(ex)));
     const candidates = active.length ? active : layouts;
+    if (!candidates.length) {
+      // These two boards can render all their controls before exposing the
+      // active React exercise. Require the exact prompt, headings and cards.
+      const boards = [
+        { prompt: 'classer ces noms selon leur nombre', columns: [
+          { instruction:'noms au singulier', words:['chance'] },
+          { instruction:'noms au pluriel', words:['bateaux','personnes','retrouvailles'] }
+        ] },
+        { prompt: 'classer les mots selon leur pluriel', columns: [
+          { instruction:'pluriel en-ails', words:['épouvantail'] },
+          { instruction:'pluriel en-aux', words:['soupirail','vantail','corail'] }
+        ] }
+      ];
+      for (const {prompt,columns} of boards) {
+        if (!norm(body).includes(prompt)) continue;
+        const zones = columns.map(col => findZone(col.instruction));
+        if (zones.some(zone => !zone) || new Set(zones).size !== zones.length) continue;
+        const expected = columns.flatMap((col, column) => col.words.map(word => ({word,column})));
+        if (expected.some(({word}) => !hasCard(zones, word))) continue;
+        candidates.push({ex:{id:prompt,columns},zones,expected});
+      }
+    }
     if (candidates.length !== 1) return result('waiting', 'tableau-data', { message: 'Tableau Voltaire non reconnu sans ambiguïté. Vérifiez les cartes et leurs colonnes dans Comet.' });
     const {ex, zones, expected} = candidates[0];
     const key = 'tableau:' + exerciseKey(ex);
@@ -541,9 +604,9 @@ function readLearningPage({ provider, quiz = null, diagnostics = false, timedAss
       const placed = zones.findIndex(zone => tokens(zone, word).length);
       if (placed === column) continue;
       if (placed !== -1) return result('unsupported', key, { message: 'Une carte se trouve dans une autre colonne. Corrigez sa position dans Comet avant de reprendre.' });
-      const [card] = leafMatches(cardLabels, word);
+      const [card] = cardMatches(word, zones);
       return result('action', key + ':' + word, {actions:[
-        {type:'click',...target(cardSelector,card)}, {type:'click',...target(zoneSelector,zones[column]), tableauColumn: norm(ex.columns[column].instruction)}
+        {type:'click',...target(cardSelector,card)}, {type:'click',...target(zoneSelector,zones[column]), tableauColumn: headingLabel(ex.columns[column].instruction)}
       ]});
     }
     const validate = button(/^valider$/i);
@@ -671,10 +734,18 @@ async function applyLearningAction(page, action, { checkpoint = async () => {}, 
         }
         if (changed) return 'Cible modifiée avant le clic.';
         if (expected.tableauColumn) {
-          const label = value => String(value || '').replace(/[’‘`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+          const label = value => String(value || '').replace(/[’‘`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase()
+            .replace(/[–—−‑‐]/g, '-').replace(/\s*-\s*/g, '-');
           const ownText = [...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join(' ');
           const labels = [el.getAttribute('aria-label'), ownText, el.previousElementSibling?.innerText,
             ...Array.from(el.children, child => child.innerText)];
+          for (let column = el, depth = 0; column?.parentElement && depth < 3; column = column.parentElement, depth++) {
+            const row = column.parentElement;
+            const headings = row.previousElementSibling;
+            if (row.childElementCount > 1 && headings?.childElementCount === row.childElementCount) {
+              labels.push(headings.children[[...row.children].indexOf(column)]?.innerText);
+            }
+          }
           if (!labels.some(text => label(text) === expected.tableauColumn)) return 'La colonne du tableau a changé.';
         }
         if (expected.selectionId != null) {
@@ -708,7 +779,12 @@ async function applyLearningAction(page, action, { checkpoint = async () => {}, 
     await control.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }));
     // The background tab can throttle the animation frames used by
     // ElementHandle.click(). Verify the hit target and issue one mouse click.
-    await pointerClick(page, control, { timeout, steps: 1, checkpoint, verify, alreadyScrolled: true, alternativePoints: true, activateInBackground });
+    // Placed cards can cover the centre of a drop zone. Use its free lower
+    // area so the click is delivered to the zone instead of an existing card.
+    const box = action.tableauColumn ? await control.boundingBox() : null;
+    await pointerClick(page, control, { timeout, steps: 1, checkpoint, verify, alreadyScrolled: true,
+      alternativePoints: true, offsetY: box ? box.height * 0.35 : 0,
+      activateInBackground: activateInBackground && !action.tableauColumn });
   } finally {
     await control.dispose().catch(() => {});
   }

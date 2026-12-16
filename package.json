@@ -1,7 +1,8 @@
 {
   "name": "comet-studio",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "private": true,
+  "orbilumeSentryDsn": "https://23a98e1ae89b7e9f405aab5cdb9ea28a@o4512611009167360.ingest.de.sentry.io/4512611024175184",
   "main": "app/main.cjs",
   "scripts": {
     "start": "electron .",

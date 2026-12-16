@@ -2423,3 +2423,72 @@ test('Voltaire recognizes Courriel from the send control when its text is not fo
     assert.equal(await page.locator('button').getAttribute('data-sent'),'1');
   } finally {await page?.close();await browser.close();}
 });
+
+test('Voltaire resolves the reported plurals board with split headings before React exercise data arrives', async () => {
+  const {runLearningLoop}=require('./app/adapters/learning.cjs');
+  const browser=await connectFixtureBrowser();let page;
+  try {
+    page=await browser.contexts()[0].newPage();
+    await page.goto('https://apprentissage.appli3.projet-voltaire.fr/exercice');
+    await page.setContent(`<style>.columns{display:flex;gap:12px}.zone{width:210px;height:110px;border:1px dashed}</style>
+    <h2>Cliquer / Déposer</h2><p>Classer les mots selon leur pluriel</p>
+    <div id="bank"><span tabindex="0">Soupirail</span> <span tabindex="0">Épouvantail</span> <span tabindex="0">Vantail</span> <span tabindex="0">Corail</span></div>
+    <div class="columns"><section><div><span>Pluriel en </span><b>–aux</b></div><div class="zone" id="aux"></div></section>
+    <section><div><span>Pluriel en </span><b>–ails</b></div><div class="zone" id="ails"></div></section></div>
+    <button id="submit" disabled>Valider</button><script>
+    let selected;
+    const bank=document.querySelector('#bank'),submit=document.querySelector('#submit');
+    bank.querySelectorAll('span').forEach(e=>e.onclick=()=>selected=e);
+    document.querySelectorAll('.zone').forEach(z=>z.onclick=()=>{if(selected)z.append(selected);selected=null;submit.disabled=!!bank.querySelector('span')});
+    submit.onclick=()=>{window.placed=[...document.querySelectorAll('.zone')].map(e=>[...e.children].map(c=>c.textContent));document.body.innerHTML='<button>Suivant</button>';};
+    </script>`);
+    const report={actions:[],exercisesCompleted:0};
+    await runLearningLoop(page,'voltaire',{maxUnits:1},report,{wait:async()=>{},timeoutMs:2500});
+    assert.deepEqual(await page.evaluate(()=>window.placed), [['Soupirail','Vantail','Corail'],['Épouvantail']]);
+    assert.equal(report.answersConfirmed,1);
+  } finally {await page?.close();await browser.close();}
+});
+
+test('Voltaire resolves the reported singular and plural board without exercise data', async () => {
+  const {readLearningPage}=require('./app/adapters/learning-page.cjs');
+  const browser=await connectFixtureBrowser();let page;
+  try {
+    page=await browser.contexts()[0].newPage();
+    await page.goto('https://apprentissage.appli3.projet-voltaire.fr/exercice');
+    await page.setContent('<style>section{width:230px} .zone{height:85px}</style><h2>Cliquer / Déposer</h2><p>Classer ces noms selon leur nombre</p><div id="bank"><button>Bateaux</button><button>Personnes</button><button>Retrouvailles</button><button>Chance</button></div><section><div>Noms au <b>singulier</b></div><div class="zone"></div></section><section><div>Noms au <b>pluriel</b></div><div class="zone"></div></section><button disabled>Valider</button>');
+    const plan=await page.evaluate(readLearningPage,{provider:'voltaire'});
+    assert.equal(plan.actions[0].text,'Chance');
+    assert.equal(plan.actions[1].tableauColumn,'noms au singulier');
+  } finally {await page?.close();await browser.close();}
+});
+
+test('Voltaire Campus classifies the displayed subset when headings and drop zones are in separate rows', async () => {
+  const {runLearningLoop}=require('./app/adapters/learning.cjs');
+  const browser=await connectFixtureBrowser();let page;
+  try {
+    page=await browser.contexts()[0].newPage();
+    await page.goto('https://apprentissage.appli3.projet-voltaire.fr/exercice');
+    await page.setContent(`<style>.row{display:flex;gap:12px}.row>div{width:205px}.zone{height:110px;border:1px dashed}.copy{position:absolute;pointer-events:none;color:transparent}</style>
+    <h2>Cliquer / Déposer</h2><p>Classer les noms selon leur pluriel</p>
+    <div id="bank"><button>Réseau</button><button>Restau</button><button>Enjeu</button><button>Rideau</button><span tabindex="0" class="copy">Réseau</span></div>
+    <div class="row"><div><span>Pluriel en </span><b>–S</b></div><div><span>Pluriel en </span><b>–X</b></div></div>
+    <div class="row"><div class="zone"></div><div class="zone"></div></div><button id="submit" disabled>Valider</button>
+    <script>
+    const ex={id:960,type:'drag_and_drop',displayCount:4,columns:[
+      {instruction:'Pluriel en <B>–S</B>',words:['Pneu','Bleu','Restau']},
+      {instruction:'Pluriel en <B>–X</B>',words:['Château','Rideau','Réseau','Enjeu','Jeu']}
+    ]};
+    let selected;const bank=document.querySelector('#bank'),submit=document.querySelector('#submit');
+    bank.querySelectorAll('button').forEach(e=>{
+      e.onclick=()=>selected=e;e.__reactFiber$board={memoizedProps:{exercise:ex}};
+      e.__reactProps$board={onClick:e.onclick};
+    });
+    document.querySelectorAll('.zone').forEach(z=>z.onclick=()=>{if(selected){const placeholder=document.createElement('span');placeholder.tabIndex=0;placeholder.textContent=selected.textContent;bank.insertBefore(placeholder,selected);z.append(selected);}selected=null;submit.disabled=!!bank.querySelector('button')});
+    submit.onclick=()=>{window.placed=[...document.querySelectorAll('.zone')].map(e=>[...e.children].map(c=>c.textContent));document.body.innerHTML='<button>Suivant</button>';};
+    </script>`);
+    const report={actions:[],exercisesCompleted:0};
+    await runLearningLoop(page,'voltaire',{maxUnits:1},report,{wait:async()=>{},timeoutMs:2500});
+    assert.deepEqual(await page.evaluate(()=>window.placed), [['Restau'],['Rideau','Réseau','Enjeu']]);
+    assert.equal(report.answersConfirmed,1);
+  } finally {await page?.close();await browser.close();}
+});

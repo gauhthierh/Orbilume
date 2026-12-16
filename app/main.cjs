@@ -7,6 +7,7 @@ const { Sessions } = require('./sessions.cjs');
 const { readSettings, saveSettings } = require('./settings.cjs');
 const { diagnose, openBrowser } = require('./diagnostics.cjs');
 const { listAdapters } = require('./adapters/index.cjs');
+const { createTelemetry } = require('./telemetry.cjs');
 const { createUpdates } = require('./updates.cjs');
 const {credentialStatus,saveCredentials,deleteCredentials}=require('./credentials.cjs');
 // Répertoire isolé pour les tests, jamais utilisé pour les sessions utilisateur.
@@ -21,18 +22,27 @@ let openingBrowser = false;
 let preparingSessionBrowser;
 let fileDialogs = 0;
 let updates;
+const verifyTelemetry = Boolean(process.env.COMET_STUDIO_TEST_DATA) && process.env.COMET_TEST_TELEMETRY === '1';
+const telemetry = createTelemetry({
+  dsn: app.isPackaged && (!process.env.COMET_STUDIO_TEST_DATA || verifyTelemetry) ? require('../package.json').orbilumeSentryDsn : null,
+  version: app.getVersion(),
+  verification: verifyTelemetry
+});
+const reportError = (source, details) => { void telemetry.report(source, details); };
 const entry = path.join(__dirname, 'renderer', 'index.html');
 async function showFileDialog(method, options) {
   fileDialogs++;
   try { return await dialog[method](window, options); }
   finally { fileDialogs--; }
 }
-function startupFailed(error) {
+async function startupFailed(error) {
+  const sending = telemetry.report('startup', { code: error.code });
   console.error('Échec du démarrage :', error);
   try {
     dialog.showErrorBox('Orbilume : démarrage impossible',
       'Vérifiez que le dossier de données est accessible en écriture.\n\n' + error.message);
   } finally {
+    await sending;
     app.exit(1);
   }
 }
@@ -40,6 +50,9 @@ async function createWindow() {
   window = new BrowserWindow({ width: 1390, height: 930, minWidth: 900, minHeight: 680, backgroundColor: '#0d1118', title: 'Orbilume', icon: path.join(__dirname, '../assets/icon.png'), show: false, autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason !== 'clean-exit') reportError('renderer');
+  });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.on('close', event => {
     if (sessions.busy && !closing) {
@@ -63,7 +76,8 @@ else {
   app.whenReady().then(async () => {
     const directory = app.getPath('userData');
     settings = readSettings(directory);
-    sessions = new Sessions(directory, (filename, options) => utilityProcess.fork(filename, [], { ...options, stdio: 'pipe', serviceName: 'Comet Automation' }));
+    telemetry.setEnabled(settings.telemetryEnabled);
+    sessions = new Sessions(directory, (filename, options) => utilityProcess.fork(filename, [], { ...options, stdio: 'pipe', serviceName: 'Comet Automation' }), reportError);
     const updateConfig = path.join(process.resourcesPath || '', 'app-update.yml');
     const automaticInstall = process.platform === 'win32';
     updates = createUpdates({
@@ -79,7 +93,7 @@ else {
       loadUpdater: () => require('electron-updater').autoUpdater,
       canInstall: () => Boolean(window && !window.isDestroyed()) && !sessions.busy &&
         !openingBrowser && !preparingSessionBrowser && !fileDialogs && !closing,
-      notify: state => { if (window && !window.isDestroyed()) window.webContents.send('comet:update', state); }
+      notify: state => { if (state === 'error') reportError('update'); if (window && !window.isDestroyed()) window.webContents.send('comet:update', state); }
     });
     sessions.on('change', () => {
       if (window && !window.isDestroyed()) window.webContents.send('comet:change', sessions.state());
@@ -95,19 +109,27 @@ else {
         if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== pathToFileURL(entry).href) throw new Error('Origine non autorisée.');
         let value;
         switch (action) {
-          case 'bootstrap': value = { version: app.getVersion(), updateState: updates.state, platform: process.platform, settings, adapters: listAdapters(), ...sessions.state(), history: sessions.history(), dataDirectory: directory }; break;
+          case 'bootstrap': value = { version: app.getVersion(), telemetryAvailable: telemetry.available, updateState: updates.state, platform: process.platform, settings, adapters: listAdapters(), ...sessions.state(), history: sessions.history(), dataDirectory: directory }; break;
           case 'checkUpdates': value = await updates.check(); break;
           case 'installUpdate': updates.install(); break;
           case 'credentials': value=credentialStatus(directory);break;
           case 'saveCredentials': if(sessions.busy)throw new Error('Terminez la session avant de modifier les comptes.');value=saveCredentials(directory,payload);break;
           case 'deleteCredentials': if(sessions.busy)throw new Error('Terminez la session avant de supprimer un compte.');value=deleteCredentials(directory,payload?.provider);break;
-          case 'settings': if (sessions.busy) throw new Error('Terminez la session avant de modifier les réglages.'); value = settings = saveSettings(directory, payload); break;
+          case 'settings': if (sessions.busy) throw new Error('Terminez la session avant de modifier les réglages.'); value = settings = saveSettings(directory, { ...payload, telemetryEnabled: settings.telemetryEnabled }); break;
+          case 'telemetryEnabled':
+            if (typeof payload !== 'boolean' || (payload && !telemetry.available)) throw new Error('Signalement indisponible.');
+            settings = saveSettings(directory, { ...settings, telemetryEnabled: payload });
+            telemetry.setEnabled(payload);
+            value = payload;
+            break;
           case 'diagnose': value = await diagnose(settings); break;
           case 'openBrowser':
             if (updates.state === 'installing') throw new Error('Une mise à jour est en cours d’installation.');
             if (sessions.busy || openingBrowser || preparingSessionBrowser) throw new Error('Une connexion au navigateur est déjà en cours.');
             openingBrowser = true;
-            try { value = await openBrowser(settings,payload?.adapterId); } finally { openingBrowser = false; }
+            try { value = await openBrowser(settings,payload?.adapterId); }
+            catch (error) { reportError('browser', { adapter: payload?.adapterId, code: error.code }); throw error; }
+            finally { openingBrowser = false; }
             break;
           case 'browse': {
             if (!['executable', 'userDataDir', 'gofmt'].includes(payload?.kind)) throw new Error('Sélection invalide.');
@@ -120,7 +142,8 @@ else {
             const adapterId = payload?.adapterId;
             if (['yquest', 'seven', 'voltaire'].includes(adapterId)) {
               preparingSessionBrowser ??= openBrowser(payload.settings, adapterId, { background: true }).finally(() => { preparingSessionBrowser = null; });
-              await preparingSessionBrowser;
+              try { await preparingSessionBrowser; }
+              catch (error) { reportError('browser', { adapter: adapterId, code: error.code }); throw error; }
             }
             if (closing || window.isDestroyed() || updates.state === 'installing') throw new Error('Orbilume est en cours de fermeture.');
             value = sessions.start(adapterId, payload?.settings);

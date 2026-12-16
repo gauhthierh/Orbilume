@@ -121,6 +121,18 @@ $('#use-demo').addEventListener('click', () => chooseAdapter('demo'));
 $('#use-seven').addEventListener('click', () => chooseAdapter('seven'));
 $('#use-voltaire').addEventListener('click', () => chooseAdapter('voltaire'));
 $('#try-demo').addEventListener('click', () => { chooseAdapter('demo'); toast('Démonstration sélectionnée. Cliquez sur « Lancer la session ».'); });
+function renderTelemetry(available) {
+  const consent = $('#telemetry-consent');
+  consent.checked = available && settings.telemetryEnabled === true;
+  consent.disabled = !available;
+  $('#telemetry-status').textContent = available ? '' : 'Réception des erreurs non configurée pour cette version.';
+}
+$('#telemetry-consent').addEventListener('change', safe(async event => {
+  const control = event.target;
+  control.disabled = true;
+  try { settings.telemetryEnabled = await api.setTelemetryConsent(control.checked); }
+  finally { renderTelemetry(true); }
+}));
 function populateSettings() {
   $('#cdp-url').value = settings.cdpUrl; $('#executable').value = settings.executable;
   $('#user-data-dir').value = settings.userDataDir; $('#gofmt').value = settings.gofmt;
@@ -395,6 +407,7 @@ async function init() {
   });
   const initial=await api.bootstrap();settings=initial.settings;adapterMetadata=initial.adapters;updateSessionState(earlyUpdate ?? initial);history=initial.history;
   renderUpdate(updateState ?? initial.updateState ?? 'disabled');
+  renderTelemetry(initial.telemetryAvailable === true);
   $('#version').textContent='v'+initial.version;$('#platform').textContent={win32:'Windows',darwin:'macOS',linux:'Linux'}[initial.platform]||initial.platform;
   $('#limit').value=settings.durationMinutes ? 'duration' : String(settings.maxUnits);
   if(settings.durationMinutes) $('#duration-minutes').value=String(settings.durationMinutes);

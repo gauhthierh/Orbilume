@@ -4,17 +4,24 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { keepPageOpen } = require('../app/afk.cjs');
 
-test('AFK refreshes one home page and stops on a login redirect', async () => {
-  const visits = [];
+test('AFK leaves the login tab open and resumes refreshing after manual sign-in', async () => {
+  const visits = [], messages = [];
   const report = { pageVisits: 0 };
+  let connected = false;
   const page = {
     async goto(url) { visits.push(url); return { status: () => 200 }; },
-    url: () => visits.length < 2 ? visits[0] : 'https://user.7speaking.com/login',
-    evaluate: async () => ({ kind: 'authenticated' })
+    url: () => connected ? 'https://user.7speaking.com/home' : 'https://user.7speaking.com/login',
+    evaluate: async () => ({ kind: connected ? 'authenticated' : 'password' })
   };
-  await assert.rejects(keepPageOpen(page, 'seven', { checkpoint: async () => {} }, report,
-    async ms => assert.equal(ms, 300000)), /Connexion à 7Speaking requise/);
-  assert.deepEqual(visits, ['https://user.7speaking.com/home', 'https://user.7speaking.com/home']);
+  await assert.rejects(keepPageOpen(page, 'seven', {
+    checkpoint: async () => {}, onProgress: event => messages.push(event.phase)
+  }, report, async ms => {
+    if (!connected) { assert.equal(ms, 1000); connected = true; return; }
+    assert.equal(ms, 300000);
+    throw new Error('Fin de l’essai');
+  }), /Fin de l’essai/);
+  assert.deepEqual(visits, ['https://user.7speaking.com/home']);
+  assert.deepEqual(messages, ['connection', 'navigation']);
   assert.equal(report.pageVisits, 1);
 });
 

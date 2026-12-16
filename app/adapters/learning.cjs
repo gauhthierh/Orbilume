@@ -348,7 +348,11 @@ async function runLearningActivities(getPage, provider, options, report, { openC
     }
     if (!navigation.activityId) {
       report.stopReason = navigation.reason;
-      if (navigation.message) options.onProgress?.({ phase: 'navigation', message: navigation.message });
+      const skipped = report.activities.filter(activity => activity.status === 'skipped');
+      report.stopMessage = skipped.length && navigation.reason === 'catalog-exhausted'
+        ? skipped.length + ' activité(s) passée(s). ' + skipped[0].reason
+        : navigation.message;
+      if (report.stopMessage) options.onProgress?.({ phase: 'navigation', message: report.stopMessage });
       return;
     }
     visitedActivities.add(navigation.activityId);

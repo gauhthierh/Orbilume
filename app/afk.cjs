@@ -8,28 +8,52 @@ const { openBackgroundPage } = require('./background-page.cjs');
 
 async function keepPageOpen(page, provider, { checkpoint, signal, onProgress }, report, wait = delay) {
   const { home, name } = AUTH_SITES[provider];
+  let waitingForLogin = false;
+  let navigate = true;
   for (;;) {
     await checkpoint();
-    const response = await page.goto(home, { waitUntil: 'domcontentloaded', timeout: 10000 });
-    if (response?.status() >= 400) throw new Error('Page indisponible (HTTP ' + response.status() + ').');
-    if (!trustedUrl(page.url(), provider) || /\/(?:auth|login|connexion|sign-in)(?:\/|$)/i.test(new URL(page.url()).pathname)) {
-      throw new Error('Connexion à ' + name + ' requise. Connectez-vous dans Comet puis relancez le mode AFK.');
+    signal?.throwIfAborted();
+    if (navigate) {
+      const response = await page.goto(home, { waitUntil: 'domcontentloaded', timeout: 10000 });
+      if (response?.status() >= 400) throw new Error('Page indisponible (HTTP ' + response.status() + ').');
     }
-    const state = await page.evaluate(readAuthState, provider);
-    if (['entry', 'password-mode', 'password', 'sso', 'username-only', 'challenge', 'rejected', 'unsupported'].includes(state.kind) || state.loginRoute) {
-      throw new Error('Session ' + name + ' expirée ou connexion requise. Reconnectez-vous dans Comet.');
+    const current = page.url();
+    if (!trustedUrl(current, provider) && !trustedUrl(current, provider, { login: true, microsoft: true })) {
+      throw new Error('Le site a ouvert une page extérieure. Session AFK arrêtée.');
+    }
+    const state = await page.evaluate(readAuthState, provider).catch(error => {
+      if (/Execution context was destroyed|Cannot find context|because of a navigation/i.test(error.message)) return null;
+      throw error;
+    });
+    if (!state) {
+      navigate = false;
+      await wait(250, undefined, { signal });
+      continue;
+    }
+    const login = !trustedUrl(current, provider) ||
+      /\/(?:auth|login|connexion|sign-in|redirection)(?:\/|$)/i.test(new URL(current).pathname) ||
+      ['entry', 'password-mode', 'password', 'sso', 'username-only', 'challenge', 'rejected', 'unsupported'].includes(state.kind) ||
+      state.loginRoute;
+    if (login) {
+      if (!waitingForLogin) onProgress?.({ phase: 'connection', message: 'Connectez-vous à ' + name + ' dans l’onglet AFK. Il reste ouvert.' });
+      waitingForLogin = true;
+      navigate = false;
+      await wait(1000, undefined, { signal });
+      continue;
     }
     report.pageVisits++;
+    waitingForLogin = false;
     onProgress?.({ phase: 'navigation', message: name + ' reste ouvert en arrière-plan.' });
     await wait(5 * 60 * 1000, undefined, { signal });
+    navigate = true;
   }
 }
 
 async function runAfk(provider, options) {
   const { settings, signal } = options;
   const report = { provider, mode: 'afk', startedAt: new Date().toISOString(), exercisesCompleted: 0, pageVisits: 0 };
-  let browser, page;
-  const closePage = () => { void page?.close().catch(() => {}); };
+  let browser, page, closing;
+  const closePage = () => closing ??= page?.close().catch(() => {});
   try {
     await options.checkpoint();
     await ensureCometRunning(report, { cdpUrl: settings.cdpUrl, executable: settings.executable || undefined,
@@ -47,7 +71,7 @@ async function runAfk(provider, options) {
     if (!signal?.aborted) report.error = page?.isClosed() ? 'L’onglet AFK a été fermé.' : error.message;
   } finally {
     signal?.removeEventListener('abort', closePage);
-    await page?.close().catch(() => {});
+    await closePage();
     await browser?.close().catch(() => {});
     report.finishedAt = new Date().toISOString();
   }

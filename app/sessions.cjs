@@ -8,10 +8,11 @@ const { getAdapter } = require('./adapters/index.cjs');
 
 const ACTIVE = new Set(['running', 'pausing', 'paused', 'choosing', 'stopping']);
 class Sessions extends EventEmitter {
-  constructor(directory, fork) {
+  constructor(directory, fork, reportError = () => {}) {
     super();
     this.directory = path.join(directory, 'sessions');
     this.fork = fork;
+    this.reportError = reportError;
     this.runs = new Map();
     this.recoveryFailures = new Map();
     this.latestId = null;
@@ -23,6 +24,7 @@ class Sessions extends EventEmitter {
         row.finishedAt = new Date().toISOString();
         row.error = "L'application a été fermée avant la fin de cette session.";
         this.persist({ row });
+        this.reportError('interrupted', { adapter: row.adapterId, phase: row.phase });
         if (row.persistenceError) this.recoveryFailures.set(row.id, row);
       }
     }
@@ -107,6 +109,12 @@ class Sessions extends EventEmitter {
           error: report.error, exercisesCompleted, questionBlocksCompleted
         });
         this.persist(run);
+        if (row.status === 'error') {
+          this.reportError('session', { adapter: adapterId, phase: row.phase, code: report.errorCode, message: report.error });
+        } else if (Array.isArray(report.activities) && report.activities.some(activity => activity.status === 'skipped')) {
+          const skipped = report.activities.find(activity => activity.status === 'skipped');
+          this.reportError('session', { adapter: adapterId, phase: row.phase, message: skipped.reason });
+        }
         this.broadcast();
       };
       child.on('message', message => {
@@ -137,6 +145,7 @@ class Sessions extends EventEmitter {
         });
         else if (!run.finished) finish({
           status: row.status === 'stopping' && code === 0 ? 'cancelled' : 'error',
+          errorCode: 'worker-exit',
           error: row.status === 'stopping' && code === 0 ? 'Session arrêtée.' : `Le moteur s'est arrêté (code ${code}).`
         });
         else this.broadcast();
@@ -146,7 +155,7 @@ class Sessions extends EventEmitter {
         run.child = null;
         clearTimeout(run.stopTimer);
         try { child.kill(); } catch { /* Le canal est déjà fermé. */ }
-        if (!run.finished) finish({ status: 'error', error: error.message || "Le moteur n'a pas pu démarrer." });
+        if (!run.finished) finish({ status: 'error', errorCode: 'worker-error', error: error.message || "Le moteur n'a pas pu démarrer." });
         else this.broadcast();
       });
       if (row.deadlineAt) {
@@ -160,6 +169,7 @@ class Sessions extends EventEmitter {
       try { failedChild?.kill(); } catch { /* Conserver l'erreur de démarrage. */ }
       Object.assign(row, { status: 'error', error: error.message, finishedAt: new Date().toISOString() });
       this.persist(run);
+      this.reportError('session', { adapter: adapterId, phase: row.phase, code: 'worker-error' });
       this.broadcast();
       throw error;
     }
@@ -177,6 +187,7 @@ class Sessions extends EventEmitter {
       if (!persistenceError) {
         run.row.persistenceError = 'Le rapport local n’a pas pu être enregistré (' + (error.code || error.message) + ').';
         this.log(run.row, run.row.persistenceError, 'error');
+        this.reportError('storage', { adapter: row.adapterId, phase: row.phase });
       }
     }
   }

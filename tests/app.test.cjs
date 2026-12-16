@@ -36,7 +36,7 @@ test('settings persist without unknown properties and recover from corrupt JSON'
   assert.equal(readSettings(directory).executable,'/a path/Comet');
   assert.equal(readSettings(directory).unknown,undefined);
   fs.writeFileSync(path.join(directory,'settings.json'),'{broken');
-  assert.deepEqual(readSettings(directory),DEFAULTS);
+  assert.deepEqual(readSettings(directory), { ...DEFAULTS, telemetryEnabled: false });
 });
 test('browser discovery handles Windows, macOS and explicit Linux executables', () => {
   assert.equal(findCometExecutable({platform:'win32',env:{LOCALAPPDATA:'C:\\Users\\Test\\AppData\\Local'},exists:p=>p.startsWith('C:\\Users')}),'C:\\Users\\Test\\AppData\\Local\\Perplexity\\Comet\\Application\\comet.exe');

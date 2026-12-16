@@ -6,6 +6,7 @@ const invoke = (action, payload) => ipcRenderer.invoke('comet:invoke', action, p
 });
 contextBridge.exposeInMainWorld('comet', Object.freeze({
   bootstrap: () => invoke('bootstrap'),
+  setTelemetryConsent: enabled => invoke('telemetryEnabled', enabled),
   saveSettings: value => invoke('settings', value),
   credentials: () => invoke('credentials'),
   saveCredentials: value => invoke('saveCredentials',value),
