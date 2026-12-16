@@ -44,7 +44,14 @@ const runFile = promisify(execFile);
     }
     await page.screenshot({path:path.join(artifacts,'dashboard.png'),fullPage:true});
     assert.equal(await page.evaluate(()=>typeof require),'undefined');
+    await page.locator('[data-mode="afk"]').click();
+    assert.equal(await page.locator('#limit').inputValue(), 'duration');
+    await page.locator('#duration-unit').selectOption('60');
+    assert.equal(await page.locator('#duration-minutes').inputValue(), '3');
+    await page.locator('#duration-unit').selectOption('1');
+    assert.equal(await page.locator('#duration-minutes').inputValue(), '180');
     await page.locator('#try-demo').click();
+    assert.equal(await page.locator('[data-mode="afk"]').isVisible(), false);
     await page.locator('[data-mode="choose"]').click();
     await page.locator('#limit').selectOption('0');
     await page.locator('#start').click();

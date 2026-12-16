@@ -84,7 +84,8 @@ $$('[data-view]').forEach(button => button.addEventListener('click', () => navig
 $('.brand').addEventListener('click', event => { event.preventDefault(); navigate('dashboard'); });
 function setMode(mode) {
   const catalogue = catalogueAdapters.has($('#adapter').value);
-  if (!catalogue && mode === 'all') mode = 'resume';
+  if ((!catalogue && mode === 'all') || ($('#adapter').value === 'demo' && mode === 'afk')) mode = 'resume';
+  $('[data-mode="afk"]').classList.toggle('hidden', $('#adapter').value === 'demo');
   $('[data-mode="all"]').classList.toggle('hidden', !catalogue);
   startMode = mode;
   if (mode === 'all' && $('#limit').value !== 'duration') $('#limit').value = '0';
@@ -95,7 +96,13 @@ function setMode(mode) {
   if (['seven','voltaire'].includes(id)) $('#start-hint').textContent = mode==='resume' ? 'Reprend l’entraînement déjà ouvert dans Comet.' : 'Propose les activités visibles dans l’onglet du site. Ouvrez sa liste d’entraînements avant le lancement.';
   if (mode === 'all') $('#start-hint').textContent = id === 'yquest' ?
     'Enchaîne les parcours auxquels vous êtes déjà inscrit dans YQuest.' : 'Parcourt automatiquement les activités accessibles du catalogue.';
-  $('#learning-next').disabled = launchPending || mode === 'all';
+  if (mode === 'afk') {
+    $('#limit').value = 'duration';
+    $('#start-hint').textContent = 'Garde la page d’accueil ouverte et l’actualise toutes les cinq minutes, sans lancer d’exercice.';
+  }
+  $('#limit').disabled = launchPending || mode === 'afk';
+  renderDuration();
+  $('#learning-next').disabled = launchPending || mode === 'all' || mode === 'afk';
 }
 $$('[data-mode]').forEach(button => button.addEventListener('click', () => setMode(button.dataset.mode)));
 $('#adapter').addEventListener('change', () => {
@@ -105,7 +112,7 @@ $('#adapter').addEventListener('change', () => {
   $('#site-symbol').textContent = {demo:'D',yquest:'Y',seven:'7',voltaire:'V'}[id];
   $('#site-badge').textContent = demo ? 'Simulation' : id==='yquest'?'Connecteur actif':'Connecteur direct';
   $('#learning-options').classList.toggle('hidden',!['seven','voltaire'].includes(id));
-  setMode(catalogueAdapters.has(id) && $('#limit').value === 'duration' ? 'all' : startMode);
+  setMode(startMode !== 'afk' && catalogueAdapters.has(id) && $('#limit').value === 'duration' ? 'all' : startMode);
   renderSession();
 });
 function chooseAdapter(id) { $('#adapter').value = id; $('#adapter').dispatchEvent(new Event('change')); navigate('dashboard'); }
@@ -209,8 +216,9 @@ function renderSession() {
   }
   picker.value = followedId ?? '';
   for (const element of [...$$('#settings-form input, #settings-form select, #settings-form button'), ...$$('.account-form input,.account-form button')]) element.disabled = busy || launchPending;
-  for (const element of [$('#adapter'), $('#limit'), $('#duration-minutes'), ...$$('[data-mode], [id^="use-"], #learning-options input'), $('#try-demo')]) element.disabled = launchPending;
-  $('#learning-next').disabled = launchPending || startMode === 'all';
+  for (const element of [$('#adapter'), $('#limit'), $('#duration-minutes'), $('#duration-unit'), ...$$('[data-mode], [id^="use-"], #learning-options input'), $('#try-demo')]) element.disabled = launchPending;
+  $('#limit').disabled = launchPending || startMode === 'afk';
+  $('#learning-next').disabled = launchPending || startMode === 'all' || startMode === 'afk';
   $('#pause').disabled = !session || !['running','paused','pausing'].includes(session.status);
   $('#pause').innerHTML = icon(session && ['paused','pausing'].includes(session.status) ? 'play':'pause') + (session && ['paused','pausing'].includes(session.status) ? 'Reprendre':'Pause');
   $('#stop').disabled = session?.status === 'stopping' || Boolean(session && terminal.has(session.status));
@@ -221,7 +229,7 @@ function renderSession() {
   $('#live-count').textContent = `${count} activité${count>1?'s':''}`;
   let message = 'Aucune action en cours';
   if (session) message = {running:'Session en cours',pausing:'Pause à la fin de l’activité',paused:'En pause',choosing:'Choisissez un parcours',stopping:'Arrêt en cours…',success:'Rapport enregistré',error:'Consultez le journal',cancelled:'Session arrêtée',interrupted:'Session interrompue'}[session.status] || session.status;
-  $('#live-message').textContent = session?.persistenceError || (session?.report?.stopReason === 'duration' && session.status === 'success' ? 'Durée programmée atteinte' : message);
+  $('#live-message').textContent = session?.persistenceError || (session?.report?.stopReason === 'duration' && session.status === 'success' ? 'Durée programmée atteinte' : session?.report?.stopMessage || message);
   $('#live-dot').classList.toggle('active',selectedActive && session?.status==='running');
   $('#export-current').disabled = !session || !terminal.has(session.status) || Boolean(session.persistenceError);
   const phaseIndex = {connection:0,navigation:1,instructions:1,assistant:2,insertion:2,validation:3}[session?.phase] ?? -1;
@@ -261,8 +269,8 @@ function renderDuration(selectAll = false) {
 }
 function launchSettings() {
   const timed = $('#limit').value === 'duration';
-  const durationMinutes = timed ? Number($('#duration-minutes').value) : 0;
-  if (timed && (!durationMinutes || !$('#duration-minutes').checkValidity())) {
+  const durationMinutes = timed ? Number($('#duration-minutes').value) * Number($('#duration-unit').value) : 0;
+  if (timed && (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440)) {
     throw new Error('Choisissez une durée entre 1 et 1 440 minutes.');
   }
   return { ...settings, startMode, maxUnits: timed ? 0 : Number($('#limit').value), durationMinutes,
@@ -270,6 +278,16 @@ function launchSettings() {
     learningAutoNext: startMode === 'all' || $('#learning-next').checked };
 }
 $('#limit').addEventListener('change', () => renderDuration(true));
+$('#duration-unit').addEventListener('change', () => {
+  const hours = $('#duration-unit').value === '60';
+  const duration = $('#duration-minutes');
+  duration.min = hours ? '0.5' : '1';
+  duration.max = hours ? '24' : '1440';
+  duration.step = hours ? '0.5' : '1';
+  const value = Number(duration.value);
+  const converted = hours ? value / 60 : value * 60;
+  if (Number.isFinite(converted) && value > 0) duration.value = String(converted);
+});
 $('#view-session').addEventListener('change', event => { followedId = event.target.value; renderSession(); });
 async function start() {
   if (!settings || !canLaunch()) return;

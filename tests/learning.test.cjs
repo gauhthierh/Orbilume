@@ -667,3 +667,35 @@ test('parallel catalogue connectors each clean up only the tab they created', as
   assert.equal(seven.popupSelected,true);
   assert.equal(seven.popup.isClosed(),true);
 });
+
+test('Voltaire records an unconfirmed restart of the previous module without a duplicate click', async () => {
+  const diagnostics = {};
+  const choice = { ...orthotypographie, text:'CONTINUER', contextText:'Orthotypographie CONTINUER' };
+  let clicks = 0;
+  await prepareLearningNavigation({}, 'voltaire', { resumeModule:orthotypographie }, diagnostics, {
+    read: async () => catalog([choice]),
+    apply: async () => { clicks++; },
+    wait: () => new Promise(resolve => setTimeout(resolve, 60)),
+    timeoutMs: 40
+  });
+  assert.equal(clicks, 1);
+  assert.equal(diagnostics.status, 'paused');
+  assert.equal(diagnostics.reason, 'module-open-unconfirmed');
+  assert.match(diagnostics.message, /réponses déjà confirmées/);
+});
+
+test('Voltaire observes the new page when its catalogue control disappears during navigation', async () => {
+  const choice = { ...orthotypographie, text:'CONTINUER', contextText:'Orthotypographie CONTINUER' };
+  const diagnostics = {};
+  let actions = 0;
+  await prepareLearningNavigation({}, 'voltaire', { resumeModule:orthotypographie }, diagnostics, {
+    read: async () => actions ? { kind:'activity', key:'exercise' } : catalog([choice]),
+    apply: async () => {
+      actions++;
+      throw new Error('elementHandle.evaluate: Execution context was destroyed, most likely because of a navigation');
+    },
+    wait: async () => {}
+  });
+  assert.equal(diagnostics.status, 'ready');
+  assert.equal(actions, 1);
+});

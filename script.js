@@ -7,6 +7,7 @@ const { writeFileSync, mkdirSync } = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { DASHBOARD_URL, ensureCometRunning, selectCourseFromEvents } = require('./startup');
+const { openBackgroundPage } = require('./app/background-page.cjs');
 const { ensureAssistantPanel } = require('./assistant-panel');
 const { normalizeCDPUrl } = require('./app/connection.cjs');
 const { normalizeLanguage, describeWorkspace, solveWorkspace } = require('./app/adapters/code-workspace.cjs');
@@ -176,7 +177,7 @@ function isTransientConnectionError(error) {
   return /Target (?:page, context or browser|closed)|has been closed|Page closed|Browser.*disconnected|Execution context was destroyed|Cannot find context|Frame was detached|Navigating frame was detached|ERR_ABORTED|ECONNRESET|ECONNREFUSED|WebSocket.*closed/i.test(error.message || '');
 }
 
-async function findYQuestPage(browser, { waitForRestore = true, timeoutMs = CONFIG.timeoutMs, diagnostics = {} } = {}) {
+async function findYQuestPage(browser, { choose, waitForRestore = true, timeoutMs = CONFIG.timeoutMs, diagnostics = {} } = {}) {
   const deadline = performance.now() + timeoutMs;
   diagnostics.scans = 0;
   diagnostics.closedPagesSkipped = 0;
@@ -187,12 +188,17 @@ async function findYQuestPage(browser, { waitForRestore = true, timeoutMs = CONF
     // La restauration de Comet remplace parfois une cible entre isClosed et
     // title/isVisible. Une nouvelle passe doit récupérer de nouveaux objets Page.
     const pages = browser.contexts().flatMap(context => context.pages());
+    const candidates = [];
     for (const page of pages) {
       if (page.isClosed() || !isMainPage(page)) continue;
       try {
-        const matches = /yquest/i.test(page.url()) || /yquest/i.test(await page.title()) ||
+        const title = await page.title();
+        const matches = /yquest/i.test(page.url()) || /yquest/i.test(title) ||
           await page.getByRole('link', { name: 'YQUEST', exact: true }).isVisible();
-        if (matches && !page.isClosed()) return page;
+        if (matches && !page.isClosed()) {
+          if (!choose) return page;
+          candidates.push({ page, title });
+        }
       } catch (error) {
         checkCancellation();
         if (!isTransientConnectionError(error) && !page.isClosed()) throw error;
@@ -200,6 +206,19 @@ async function findYQuestPage(browser, { waitForRestore = true, timeoutMs = CONF
         diagnostics.closedPagesSkipped++;
         diagnostics.lastTransientError = error.message;
       }
+    }
+    if (candidates.length === 1) return candidates[0].page;
+    if (candidates.length > 1) {
+      const choices = candidates.map(({page, title}, index) => ({
+        title: (title || 'YQuest') + ' · onglet ' + (index + 1),
+        level: new URL(page.url()).pathname,
+        action: 'Utiliser cet onglet', joined: true, index
+      }));
+      const selected = await choose(choices);
+      if (!choices.includes(selected) || candidates[selected.index].page.isClosed()) {
+        throw new Error('Cet onglet YQuest a été fermé. Relancez la sélection.');
+      }
+      return candidates[selected.index].page;
     }
     if (!waitForRestore && !diagnostics.closedPagesSkipped) break;
     await wait(250);
@@ -229,13 +248,11 @@ async function connectToTarget(report, { chooseCourse = true, choose, allCourses
       checkCancellation();
       if (!allCourses) {
         pagePrincipale = await findYQuestPage(browser, {
-          waitForRestore: !chooseCourse || Boolean(report.startup?.started), diagnostics: row.discovery
+          choose, waitForRestore: !chooseCourse || Boolean(report.startup?.started), diagnostics: row.discovery
         });
       }
       if (!pagePrincipale && (chooseCourse || allCourses)) {
-        const context = browser.contexts()[0];
-        if (!context) throw new Error('Comet ne fournit aucun contexte de navigation.');
-        pagePrincipale = await context.newPage();
+        pagePrincipale = await openBackgroundPage(browser, activeSignal);
         if (allCourses) onOwnedPage(pagePrincipale);
         await pagePrincipale.goto(DASHBOARD_URL, { waitUntil: 'domcontentloaded', timeout: CONFIG.timeoutMs });
       }
@@ -468,6 +485,19 @@ function findCompleteAssistantJson(blocks, response, prompt, format) {
   return null;
 }
 
+function checkAssistantAutomationNotice(text) {
+  if (/saisie automatique refusée|automatic (?:typing|input) (?:was )?(?:denied|blocked)/i.test(text)) {
+    throw Object.assign(new Error('Comet refuse la saisie automatique sur YQuest. Reprenez l’exercice manuellement dans Comet.'),
+      { code: 'ASSISTANT_AUTOMATION_REFUSED' });
+  }
+}
+
+async function checkYQuestPageNotice(page) {
+  const notices = page.locator?.('[role="alert"]:visible,[role="status"]:visible,[aria-live]:visible');
+  const messages = await notices?.allTextContents?.();
+  if (messages?.length) checkAssistantAutomationNotice(messages.join(' '));
+}
+
 async function requestAssistantSolution(pageAssistant, instructions, format = 'go') {
   checkCancellation();
   const input = pageAssistant
@@ -528,6 +558,7 @@ async function requestAssistantSolution(pageAssistant, instructions, format = 'g
   const before = await pageAssistant
     .locator('body')
     .innerText();
+  checkAssistantAutomationNotice(before);
   const previousBlocks = await pageAssistant.locator('pre code, pre').allTextContents();
 
   await input.focus();
@@ -545,6 +576,7 @@ async function requestAssistantSolution(pageAssistant, instructions, format = 'g
   await wait(CONFIG.assistantWaitMs);
   while (performance.now() < deadline) {
     const body = await pageAssistant.locator('body').innerText();
+    checkAssistantAutomationNotice(body);
     const blocks = await pageAssistant.locator('pre code, pre').allTextContents();
     const changed = blocks.filter((text, index) => text !== previousBlocks[index]);
     let newText = body.startsWith(before) ? body.slice(before.length) : (body !== before ? body : '');
@@ -630,7 +662,6 @@ async function requestAssistantSolution(pageAssistant, instructions, format = 'g
 // ============================================================
 
 async function resetEditor(pagePrincipale) {
-  await pagePrincipale.bringToFront();
   const codeTab = pagePrincipale.getByRole('button', { name: /^CODE$/i }).filter({ visible: true }).first();
   if (await codeTab.isVisible()) await codeTab.click();
 
@@ -689,6 +720,7 @@ async function insertAndMeasure(pagePrincipale, solution, { previousSource, sele
     timeout: CONFIG.timeoutMs
   });
 
+  await checkYQuestPageNotice(pagePrincipale);
   await editor.focus();
 
   let prefix = '';
@@ -716,7 +748,7 @@ async function insertAndMeasure(pagePrincipale, solution, { previousSource, sele
   let charactersInserted = 0;
   let lineBreaks = 0;
   let accumulatedDelayMs = 0;
-  let editorCorrections = 0;
+  const editorCorrections = 0;
 
   // La saisie est strictement séquentielle.
   for (const character of replacement) {
@@ -751,19 +783,8 @@ async function insertAndMeasure(pagePrincipale, solution, { previousSource, sele
     const actual = await editor.inputValue();
 
     if (actual !== expected) {
-      editorCorrections++;
-
-      // Deuxième tentative pour le caractère actuel.
-      await editor.fill(expected);
-
-      const corrected = await editor.inputValue();
-
-      if (corrected !== expected) {
-        throw new Error(
-          `Divergence de l'éditeur au caractère ` +
-          `${charactersInserted + 1}`
-        );
-      }
+      await checkYQuestPageNotice(pagePrincipale);
+      throw new Error(`Divergence de l’éditeur au caractère ${charactersInserted + 1}. La saisie a été arrêtée. Reprenez dans Comet.`);
     }
 
     charactersInserted += character.length;
@@ -1002,7 +1023,6 @@ async function continueToNextExercise(pagePrincipale) {
   }
 
   // Le tutoriel est présent.
-  await pagePrincipale.bringToFront();
 
   await tutorialText.click({
     force: false,
@@ -1034,7 +1054,6 @@ async function continueToNextChapter(pagePrincipale, waitMs = 0) {
   if (!await button.isEnabled()) {
     return { detected: true, clicked: false, reason: 'disabled' };
   }
-  await pagePrincipale.bringToFront();
   await button.click({ force: false, timeout: CONFIG.timeoutMs });
   return { detected: true, clicked: true, action: 'next_chapter' };
 }
@@ -1049,7 +1068,6 @@ async function dismissChapterIntroduction(pagePrincipale, waitMs = 0) {
 
   // Le bouton appartient uniquement au dialogue qui bloque l'éditeur.
   const skip = novel.getByRole('button', { name: /^PASSER$/i });
-  await pagePrincipale.bringToFront();
   await skip.click({ force: false, timeout: CONFIG.timeoutMs });
   await novel.waitFor({ state: 'hidden', timeout: CONFIG.timeoutMs });
   return { detected: true, skipped: true, action: 'skip_chapter_introduction' };
@@ -1068,7 +1086,6 @@ async function dismissProgressNotification(pagePrincipale) {
     const dialog = pagePrincipale.locator(selector).first();
     if (!await dialog.isVisible()) continue;
     const button = dialog.getByRole('button', { name: /^CONTINUER$/i });
-    await pagePrincipale.bringToFront();
     await button.click({ force: false, timeout: CONFIG.timeoutMs });
     // Ces notifications se ferment sur place, sans navigation vers une autre URL.
     await dialog.waitFor({ state: 'hidden', timeout: CONFIG.timeoutMs });
@@ -1653,9 +1670,13 @@ async function runGitCommand(pagePrincipale, command) {
   const terminal = pagePrincipale.locator('app-git-terminal');
   const input = terminal.locator('input.gt__input:visible').first();
   await input.waitFor({ state: 'visible', timeout: CONFIG.timeoutMs });
+  await checkYQuestPageNotice(pagePrincipale);
   const previousLines = await terminal.locator('.gt__line').count();
   await input.fill(command);
-  if (await input.inputValue() !== command) throw new Error('Saisie Git différente de la commande attendue.');
+  await checkYQuestPageNotice(pagePrincipale);
+  if (await input.inputValue() !== command) {
+    throw new Error('Le terminal Git n’a pas conservé la saisie. Aucune commande envoyée. Reprenez dans Comet.');
+  }
   // La commande reste dans le simulateur de la page, jamais dans le shell du PC.
   await input.press('Enter');
   await pagePrincipale.waitForFunction(previous => {
@@ -1732,6 +1753,7 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, settings
   activeSignal = signal;
   mkdirSync(DATA_DIR, { recursive: true });
   let browser;
+  let pagePrincipale;
   let ownedPage;
   let networkWatcher;
   let exitCode = 0;
@@ -1768,9 +1790,7 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, settings
     browser = connection.browser;
     report.connection = report.steps.connection;
 
-    const {
-      pagePrincipale
-    } = connection;
+    pagePrincipale = connection.pagePrincipale;
     networkWatcher = watchRateLimits(pagePrincipale, report.network = {});
     activeRateLimitCheck = () => networkWatcher.check();
 
@@ -1906,6 +1926,7 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, settings
 
       // Une seule solution et une seule insertion à la fois.
       emit('assistant', 'Recherche du panneau Assistant');
+      await checkYQuestPageNotice(pagePrincipale);
       const pageAssistant = await discoverAssistant(browser, pagePrincipale, report);
       if (await isQuiz(pagePrincipale)) {
         emit('assistant', 'Traitement du quiz');
@@ -2037,6 +2058,15 @@ async function main({ maxUnits = Infinity, chooseCourse = true, choose, settings
     report.error = cancelled ? 'Session arrêtée.' : error.message;
     if (error.code && !cancelled) report.errorCode = error.code;
     if (error.pageState && !cancelled) report.pageState = error.pageState;
+    if (!cancelled && pagePrincipale?.url) {
+      const current = URL.parse(pagePrincipale.url());
+      if (current?.hostname === 'ynov.vimtails.fr') {
+        report.failureContext = { path: current.pathname, course: activity?.title || report.selection?.selected?.title };
+        const heading = await pagePrincipale.locator?.('h1:visible, .gs-title:visible, .ex-title:visible').first()
+          .innerText({ timeout: 800 }).catch(() => undefined);
+        if (heading) report.failureContext.heading = heading.trim().slice(0, 180);
+      }
+    }
     if (error.codeResult && !cancelled) report.codeResult = error.codeResult;
     if (error.workspace && !cancelled) report.workspace = error.workspace;
   } finally {

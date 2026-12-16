@@ -7,7 +7,7 @@ async function scrollTarget(locator, timeout = 10000) {
   await locator.waitFor({ state: 'visible', timeout });
   await locator.evaluate(element => element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }), undefined, { timeout });
 }
-async function pointerClick(page, locator, { timeout = 10000, steps = 30, offsetX = 0, offsetY = 0, checkpoint = async () => {}, alreadyScrolled = false, verify, alternativePoints = false } = {}) {
+async function pointerClick(page, locator, { timeout = 10000, steps = 30, offsetX = 0, offsetY = 0, checkpoint = async () => {}, alreadyScrolled = false, verify, alternativePoints = false, activateInBackground = false } = {}) {
   if (!alreadyScrolled) await scrollTarget(locator, timeout);
   const deadline = Date.now() + timeout;
   do {
@@ -44,15 +44,21 @@ async function pointerClick(page, locator, { timeout = 10000, steps = 30, offset
       // Recheck after the movement: the sidebar or layout may have shifted.
       await page.mouse.move(point.x, point.y, { steps });
       await verify?.();
-      const ready = await locator.evaluate((element, p) => {
+      const delivery = await locator.evaluate((element, { point: p, activateInBackground }) => {
         const rect = element.getBoundingClientRect();
         const hit = document.elementFromPoint(p.x, p.y);
-        return element.isConnected && !element.matches(':disabled') && !element.closest('[aria-disabled="true"],[inert]') &&
+        const reachable = element.isConnected && !element.matches(':disabled') && !element.closest('[aria-disabled="true"],[inert]') &&
           rect.left <= p.x && p.x < rect.right && rect.top <= p.y && p.y < rect.bottom &&
           !!hit && (hit === element || element.contains(hit));
-      }, point, { timeout });
-      if (ready) {
-        await page.mouse.click(point.x, point.y);
+        if (!reachable) return false;
+        if (activateInBackground && document.visibilityState === 'hidden') {
+          element.click();
+          return 'activated';
+        }
+        return true;
+      }, { point, activateInBackground }, { timeout });
+      if (delivery) {
+        if (delivery !== 'activated') await page.mouse.click(point.x, point.y);
         return { ...point, box };
       }
     }

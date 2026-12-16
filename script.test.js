@@ -1147,3 +1147,14 @@ test('assistant waits for complete structured JSON and ignores its prompt exampl
   assert.equal(await vm.runInContext("requestAssistantSolution(page, 'exercise', 'git')", c), complete);
   assert.ok(reads >= 12);
 });
+
+test('a visible YQuest refusal stops Git before a command or keyboard event is sent', async () => {
+  const c = load();
+  const fail = async () => assert.fail('Unexpected terminal input');
+  const input = { waitFor: async () => {}, fill: fail, press: fail };
+  const terminal = { locator: () => ({ first: () => input }) };
+  c.page = { locator: selector => selector === 'app-git-terminal' ? terminal : {
+    allTextContents: async () => ['Saisie automatique refusée : une IA peut t’aider.']
+  } };
+  await assert.rejects(vm.runInContext('runGitCommand(page, "ls")', c), { code: 'ASSISTANT_AUTOMATION_REFUSED' });
+});

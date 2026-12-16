@@ -68,6 +68,9 @@ class Sessions extends EventEmitter {
     if (config.startMode === 'all' && adapterId === 'demo') {
       throw new Error('Choisissez une intégration en ligne pour le mode Toutes les activités.');
     }
+    if (config.startMode === 'afk' && (adapterId === 'demo' || !config.durationMinutes)) {
+      throw new Error('Le mode AFK nécessite un site et une durée.');
+    }
     if (config.startMode === 'all') config.learningAutoNext = true;
     const id = randomUUID();
     const dataDir = path.dirname(this.file(id));

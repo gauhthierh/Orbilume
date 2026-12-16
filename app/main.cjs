@@ -119,7 +119,7 @@ else {
             if (openingBrowser) throw new Error('Attendez la connexion au navigateur.');
             const adapterId = payload?.adapterId;
             if (['yquest', 'seven', 'voltaire'].includes(adapterId)) {
-              preparingSessionBrowser ??= openBrowser(payload.settings, adapterId).finally(() => { preparingSessionBrowser = null; });
+              preparingSessionBrowser ??= openBrowser(payload.settings, adapterId, { background: true }).finally(() => { preparingSessionBrowser = null; });
               await preparingSessionBrowser;
             }
             if (closing || window.isDestroyed() || updates.state === 'installing') throw new Error('Orbilume est en cours de fermeture.');

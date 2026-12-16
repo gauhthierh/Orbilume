@@ -108,6 +108,7 @@ async function ensureAuthenticated(page,provider,{credentials,diagnostics={},che
     },undefined,{timeout:5000});}catch(error){if(!navigationError(error))throw error;}
   });
   const attempted=new Set();let userFilled=false,navigated=false,limited=false;
+  const sevenLocalAccount = provider === 'seven' && /^ynov_[a-z0-9]+$/i.test(account.username.trim());
   const onResponse=response=>{if(response.status()===429)limited=true;};
   page.on?.('response',onResponse);
   const original=page.url();let restored=false;
@@ -121,6 +122,9 @@ async function ensureAuthenticated(page,provider,{credentials,diagnostics={},che
         if(diagnostics.submissions&&resume&&!restored&&page.url()!==original){restored=true;await checked();await page.goto(original,{waitUntil:'domcontentloaded',timeout:15000});continue;}
         diagnostics.status=diagnostics.submissions?'connected':'reused';return diagnostics;
       }
+      if (provider === 'seven' && (state.kind === 'sso' || state.sso && !sevenLocalAccount)) {
+        throw authError('AUTH_SEVEN_SSO_REQUIRED', '7Speaking demande la connexion Ynov. Terminez le SSO dans Comet, ou utilisez votre identifiant 7Speaking de type ynov_XX1234 dans Comptes enregistrés.');
+      }
       if(state.kind==='challenge')throw authError('AUTH_INTERACTION_REQUIRED','Une vérification de sécurité ou une double authentification est demandée. Terminez-la dans Comet, puis relancez la session.');
       if(state.kind==='rejected'||state.error&&diagnostics.submissions)throw authError('AUTH_REJECTED','Connexion refusée. Vérifiez le compte enregistré dans Studio. Aucune nouvelle tentative automatique.');
       if(state.kind==='unsupported')throw authError('AUTH_FORM_UNSUPPORTED','Le formulaire de connexion n’est pas reconnu sans ambiguïté. Aucun identifiant envoyé.');
@@ -132,7 +136,7 @@ async function ensureAuthenticated(page,provider,{credentials,diagnostics={},che
       }
       const stage=state.kind+'@'+new URL(page.url()).origin;
       if(state.discovering){await pause(250);continue;}
-      if(state.kind==='password'&&state.sso&&!attempted.has('sso@'+new URL(page.url()).origin)){
+      if(state.kind==='password'&&state.sso&&!sevenLocalAccount&&!attempted.has('sso@'+new URL(page.url()).origin)){
         attempted.add('sso@'+new URL(page.url()).origin);await press(state.sso);await pause(300);continue;
       }
       if(['entry','portal','password-mode','sso','stay-signed-in'].includes(state.kind)&&!attempted.has(stage)){

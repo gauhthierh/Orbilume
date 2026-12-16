@@ -276,13 +276,7 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
       },action);
       await checkpoint();await page.goto(href,{waitUntil:'domcontentloaded',timeout:20000});
     }else {
-      // Comet can deliver a pointer event to a background catalogue without
-      // opening the selected lesson. Activate the tab before sending it once.
-      if (provider === 'seven') {
-        await checkpoint();
-        await page.bringToFront();
-      }
-      await applyLearningAction(page,action,{checkpoint,requireVisibleTab:provider==='seven'});
+      await applyLearningAction(page, action, { checkpoint, activateInBackground: true });
     }
   });
   const attempted=new Set();let pending=null;
@@ -352,6 +346,10 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
           if (provider === 'seven') {
             throw Object.assign(new Error('L’ouverture du document 7Speaking sélectionné n’a pas été confirmée. Vérifiez le document ou la fenêtre affichée dans Comet.'),
               { code: 'SEVEN_ACTIVITY_OPEN_UNCONFIRMED' });
+          }
+          if (resumeModule && pending.kind === 'catalog') {
+            return stop('module-open-unconfirmed', 'Voltaire ne confirme pas la reprise de « ' + resumeModule.name +
+              ' ». Les réponses déjà confirmées figurent dans le rapport. Reprenez depuis le catalogue ouvert dans Comet.');
           }
           throw new Error('L’ouverture de l’entraînement n’a pas été confirmée. Aucun clic répété.');
         }
@@ -445,6 +443,15 @@ async function prepareLearningNavigation(page,provider,options={},diagnostics={}
           await act(state.action);
         } catch (error) {
           openingSelected = false;
+          if (provider === 'voltaire' && /Execution context was destroyed|Cannot find context with specified id|because of a navigation/i.test(error.message)) {
+            // Le document a changé pendant l'action. Observer la destination
+            // avant de décider si l'entrée a abouti, sans répéter la commande.
+            attempted.add(signature);
+            deadline = Date.now() + timeout;
+            pending = { key: state.key, kind: state.kind };
+            await wait(250);
+            continue;
+          }
           if (provider !== 'seven' || !isUnsentLearningAction(error)) throw error;
           if (Date.now() >= deadline) {
             throw Object.assign(new Error('La commande « ' + (diagnostics.selected || state.action.text) +

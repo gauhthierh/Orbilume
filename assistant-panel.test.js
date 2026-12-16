@@ -203,3 +203,12 @@ test('Mac manual mode remains available without toggling the panel', async () =>
   });
   assert.equal(result.clicked, false);
 });
+
+test('Mac Automation denial opens the Automation settings pane', () => {
+  const calls = [];
+  assert.throws(() => openMacAssistant('YQuest', { run: (file, args) => {
+    calls.push({file, args});
+    return file.endsWith('osascript') ? { status: 1, stderr: 'Not authorized to send Apple events (-1743)' } : { status: 0 };
+  } }), error => error.code === 'MAC_AUTOMATION_PERMISSION_REQUIRED');
+  assert.match(calls[1].args[0], /Privacy_Automation/);
+});

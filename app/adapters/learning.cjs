@@ -1,6 +1,6 @@
 'use strict';
 const { chromium } = require('playwright');
-const { randomUUID } = require('node:crypto');
+const { openBackgroundPage } = require('../background-page.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { ensureCometRunning } = require('../../startup');
 const { normalizeCDPUrl } = require('../connection.cjs');
@@ -45,7 +45,7 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
       return { kind:'waiting', message:'Chargement de la page après la navigation.' };
     }
   });
-  const apply=dependencies.apply||((action)=>applyLearningAction(page,action,{checkpoint}));
+  const apply=dependencies.apply||((action)=>applyLearningAction(page,action,{checkpoint,activateInBackground:true}));
   const fetchQuiz=dependencies.fetchQuiz||(id=>page.evaluate(fetchSevenQuiz,id));
   const cache=new Map(); const attempted=new Set();
   const max=options.maxUnits??1; const min=options.settings?.learningDelayMin??1000, maxDelay=options.settings?.learningDelayMax??2000;
@@ -80,6 +80,7 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
     const {reason,message}=report.levelNavigation;
     report.stoppedAtTransition=true;
     report.stopReason=reason;
+    report.stopMessage=message;
     report.siteCompleted=reason==='module-completed';
     options.onProgress?.({phase:'navigation',message,exercisesCompleted:report.exercisesCompleted});
     return true;
@@ -164,9 +165,9 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
     if(!Array.isArray(state.actions)||!state.actions.length)throw new Error('Plan du connecteur invalide.');
     if(attempted.has(state.key))throw new Error('La page n’a pas confirmé la dernière action. Aucun clic répété.');
     if(++transitions>5000)throw new Error('Trop de transitions sans fin de session reconnue.');
-    await pause(min+Math.floor(Math.random()*(maxDelay-min+1)));
+    if (state.kind === 'answer') await pause(min + Math.floor(Math.random() * (maxDelay - min + 1)));
     await checkpoint();
-    const fresh=await read(cache.get(quizId)||null);
+    const fresh=state.kind === 'answer' ? await read(cache.get(quizId)||null) : state;
     if(fresh.key!==state.key||fresh.kind!==state.kind)continue;
     attempted.add(state.key);
     options.onProgress?.({phase:'assistant',message:state.kind==='answer'?'Traitement de la question…':'Passage à l’étape suivante…',exercisesCompleted:report.exercisesCompleted});
@@ -202,6 +203,12 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
         }
         target = current.actions.find(item => item.submit);
         if (!target) break;
+      } else if (action.emailTarget) {
+        target = current.actions.find(item => item.emailTarget === action.emailTarget && item.text === action.text);
+        if (!target) throw new Error('La cible du courriel a changé. Reprenez le courriel affiché.');
+      } else if (action.tableauColumn) {
+        target = current.actions.find(item => item.tableauColumn === action.tableauColumn);
+        if (!target) throw new Error('La colonne du tableau Voltaire a changé. Vérifiez la carte sélectionnée.');
       } else if (provider==='seven' && action.type==='click') {
         // React may replace or reorder the controls between the two reads.
         if (action.selectionId != null) {
@@ -217,7 +224,7 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
       try {
         await apply(target);
       } catch (error) {
-        if ((provider !== 'seven' && !report.navigation?.timedAssessment) || !isUnsentLearningAction(error)) throw error;
+        if ((provider !== 'seven' && !target.emailTarget && !report.navigation?.timedAssessment) || !isUnsentLearningAction(error)) throw error;
         const site = SITES[provider].name;
         await checkpoint();
         const refreshed = await read(cache.get(quizId)||null);
@@ -230,7 +237,7 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
           throw new Error(site + ' a changé d’écran avant l’action attendue. Reprenez la page affichée.', { cause: error });
         }
         const sameControl = candidate => ['type', 'text', 'submit', 'field', 'value', 'valueAttribute', 'selectionId',
-          'selected', 'previousSelection', 'contextText', 'ariaLabel', 'targetTitle', 'dataAction'].every(key => candidate[key] === target[key]);
+          'selected', 'previousSelection', 'contextText', 'ariaLabel', 'targetTitle', 'dataAction', 'emailTarget'].every(key => candidate[key] === target[key]);
         const candidates = refreshed.actions.filter(sameControl);
         const label = target.ariaLabel || target.targetTitle || target.text || 'commande affichée';
         if (candidates.length !== 1 || target.submit && refreshed.actions.some(item => item.type === 'fill' || item.selectionId != null)) {
@@ -286,7 +293,7 @@ async function runLearningLoop(page, provider, options, report, dependencies={})
       if(state.levelCompleted && after.levelMenuLoading && reopenLevel &&
         Date.now()-lastProgress>=Math.min(5000,timeout)){
         // The level URL can load without its level list. Re-enter the module
-        // from the portal in a fresh tab, without replaying Retour au menu.
+        // from the portal in the same tab, without replaying Retour au menu.
         await reopenLevel();
         if(closeAtNavigationStop())return;
         lastProgress=Date.now();
@@ -328,6 +335,7 @@ async function runLearningActivities(getPage, provider, options, report, { openC
     delete report.levelNavigation;
     delete report.siteCompleted;
     delete report.stopReason;
+    delete report.stopMessage;
     delete report.stoppedAtTransition;
     try {
       await navigate(getPage(), provider, { ...options, visitedActivities }, navigation);
@@ -376,7 +384,7 @@ async function runLearningActivities(getPage, provider, options, report, { openC
 async function run(provider,options={}) {
   const site=SITES[provider];if(!site)throw new Error('Site inconnu.');
   const report={test:'learning_connector',provider,status:'running',startedAt:new Date().toISOString(),exercisesCompleted:0,answersConfirmed:0,actions:[]};
-  let browser,session,page,networkError,onResponse,targetId;
+  let browser,page,networkError,onResponse;
   const allActivities = options.settings?.startMode === 'all';
   const ownedPages = new Set();
   const checkpoint=async()=>{
@@ -420,13 +428,7 @@ async function run(provider,options={}) {
       const selected=await options.choose(choices);if(!choices.includes(selected))throw new Error('Onglet invalide.');page=pages[selected.index];
     }else page=pages[0];
     if(!page){
-      session=await browser.newBrowserCDPSession();
-      const marker='about:blank#comet-'+provider+'-'+randomUUID();
-      ({targetId}=await session.send('Target.createTarget',{url:marker,background:true,focus:false}));
-      // Select only our exact target, never an unrelated concurrently opened tab.
-      const deadline=Date.now()+10000;
-      do {page=browser.contexts().flatMap(c=>c.pages()).find(p=>p.url()===marker);if(page)break;await delay(100,undefined,{signal:options.signal});} while(Date.now()<deadline);
-      if(!page)throw new Error('Onglet du connecteur introuvable.');
+      page = await openBackgroundPage(browser, options.signal);
       ownedPages.add(page);
       const response = await page.goto(site.home,{waitUntil:'domcontentloaded',timeout:30000});
       if (response?.status() === 429) throw new Error('Limite de requêtes du site atteinte (HTTP 429).');
@@ -490,13 +492,11 @@ async function run(provider,options={}) {
       await runLearningLoop(page,provider,{...options,checkpoint,onPageChange,reauthenticate},report);
     }
     report.status='success';
-  }catch(error){report.status=isCancellation(options.signal,error)?'cancelled':'error';report.error=error.message;}
+  }catch(error){report.status=isCancellation(options.signal,error)?'cancelled':'error';report.error=report.status === 'cancelled' ? 'Session arrêtée.' : error.message;}
   finally {
     if (onResponse) page?.off('response', onResponse);
-    if (targetId && !page) await session.send('Target.closeTarget', { targetId }).catch(() => {});
     await Promise.all([...ownedPages].filter(tab => !tab.isClosed() && (allActivities || tab !== page))
       .map(tab => tab.close().catch(() => {})));
-    await session?.detach().catch(() => {});
     await browser?.close().catch(() => {});
     report.finishedAt = new Date().toISOString();
   }

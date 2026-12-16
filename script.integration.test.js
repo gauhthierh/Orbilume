@@ -2336,3 +2336,90 @@ test('Studio starts timed catalogue runs for all three providers and routes cont
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });
+
+test('Voltaire places cards using the headings above unlabelled drop zones', async () => {
+  const { runLearningLoop } = require('./app/adapters/learning.cjs');
+  const browser = await connectFixtureBrowser();
+  let page;
+  try {
+    page = await browser.contexts()[0].newPage();
+    await page.goto('https://exercices.projet-voltaire.fr/exercice');
+    await page.setContent(`<style>.columns{display:flex;gap:24px}.zone{width:200px;height:110px;border:1px dashed}</style>
+      <p>Cliquer / Déposer</p><p>Classer ces noms selon leur nombre</p>
+      <div id="bank"><button tabindex="0">Arbres</button><button tabindex="0">Chance</button></div>
+      <div class="columns"><section><div>Noms au <b>pluriel</b></div><div class="zone" id="plural"></div></section>
+        <section><div>Noms au <b>singulier</b></div><div class="zone" id="singular"></div></section></div>
+      <button id="submit" disabled>Valider</button><script>
+      const bank = document.querySelector('#bank'), submit = document.querySelector('#submit');
+      const exercise = { id: 20, type:'drag_and_drop', columns:[
+        {instruction:'Noms au singulier', words:['Chance']}, {instruction:'Noms au pluriel', words:['Arbres']}
+      ]};
+      let selected;
+      bank.querySelectorAll('button').forEach(button => button.onclick = () => { selected = button; });
+      const root = document.createElement('div'); root.tabIndex = 0;
+      root.__reactFiber$board = {memoizedProps:{exercise},return:null};
+      document.body.append(root);
+      for (const zone of document.querySelectorAll('.zone')) zone.onclick = () => {
+        if (selected) zone.append(selected);
+        selected = null;
+        submit.disabled = bank.childElementCount > 0;
+      };
+      submit.onclick = () => {
+        window.placed = [...document.querySelectorAll('.zone')].map(zone => zone.textContent);
+        document.body.innerHTML = '<button>Suivant</button>';
+      };
+      </script>`);
+    const report = { exercisesCompleted: 0, actions: [] };
+    await runLearningLoop(page, 'voltaire', { maxUnits:1 }, report, { wait:async () => {}, timeoutMs:2500 });
+    assert.deepEqual(await page.evaluate(() => window.placed), ['Arbres', 'Chance']);
+    assert.equal(report.exercisesCompleted, 1);
+  } finally { await page?.close(); await browser.close(); }
+});
+
+test('7Speaking activates a background study command once without clicking through an overlay', async () => {
+  const { applyLearningAction } = require('./app/adapters/learning-page.cjs');
+  const browser = await connectFixtureBrowser();
+  let tab;
+  try {
+    tab = await browser.contexts()[0].newPage();
+    await tab.goto('https://user.7speaking.com/document/11622');
+    await tab.setContent('<button id="open" onclick="window.activations++">Test de compréhension</button>');
+    await tab.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' });
+      window.activations = 0;
+    });
+    const target = { type:'click', selector:'#open', index:0, text:'Test de compréhension' };
+    await applyLearningAction(tab, target, { activateInBackground:true });
+    assert.equal(await tab.evaluate(() => window.activations), 1);
+    await tab.evaluate(() => {
+      const overlay = document.createElement('div');
+      overlay.style = 'position:fixed;inset:0;background:#111';
+      document.body.append(overlay);
+    });
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(new Error('Overlay toujours visible')), 350);
+    try {
+      await assert.rejects(applyLearningAction(tab, target, { activateInBackground:true, checkpoint:async()=>stop.signal.throwIfAborted() }), /Overlay toujours visible/);
+    } finally { clearTimeout(timer); }
+    assert.equal(await tab.evaluate(() => window.activations), 1);
+  } finally { await tab?.close(); await browser.close(); }
+});
+
+test('Voltaire recognizes Courriel from the send control when its text is not focusable', async () => {
+  const {readLearningPage,applyLearningAction}=require('./app/adapters/learning-page.cjs');
+  const browser=await connectFixtureBrowser();let page;
+  try {
+    page=await browser.contexts()[0].newPage();
+    await page.goto('https://apprentissage.appli3.projet-voltaire.fr/exercice');
+    await page.setContent('<p>Ce courriel professionnel va être envoyé.</p><article>Bonjour à tous.</article><button onclick="this.dataset.sent=1">ENVOYER (IL N’Y A PAS DE FAUTE)</button>');
+    await page.evaluate(()=>{
+      document.querySelector('button').__reactFiber$fixture={memoizedProps:{exercise:{
+        id:101,type:'click_on_email',hasMistake:false,emailContent:{body:[{text:'Bonjour à tous.'}]}
+      }}};
+    });
+    const plan=await page.evaluate(readLearningPage,{provider:'voltaire'});
+    assert.equal(plan.actions[0].emailTarget,'send');
+    await applyLearningAction(page,plan.actions[0]);
+    assert.equal(await page.locator('button').getAttribute('data-sent'),'1');
+  } finally {await page?.close();await browser.close();}
+});

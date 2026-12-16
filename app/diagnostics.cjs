@@ -21,13 +21,13 @@ async function diagnose(input) {
   } catch (error) { gofmt = error.code === 2 && /gofmt|usage/i.test((error.stderr || '') + (error.stdout || '')); }
   return { platform: process.platform, cdp, cdpUrl: settings.cdpUrl, connectionMessage, executable: executable || null, browserMessage, gofmt, assistant: ['win32', 'darwin'].includes(process.platform) && settings.assistantMode === 'auto' ? 'auto' : 'manual' };
 }
-async function openBrowser(input, adapterId='yquest') {
+async function openBrowser(input, adapterId='yquest', {background = false} = {}) {
   const settings = validateSettings(input);
   const homes={yquest:'https://ynov.vimtails.fr/home/dashboard',seven:'https://user.7speaking.com/home',voltaire:'https://compte.groupe-voltaire.fr/'};
   if(!Object.hasOwn(homes,adapterId))throw new Error('Choisissez un site avant d’ouvrir Comet.');
   const report = {};
   await ensureCometRunning(report, { cdpUrl: settings.cdpUrl, executable: settings.executable || undefined,
-    startUrl:homes[adapterId],
+    startUrl:homes[adapterId], background,
     userDataDir: settings.userDataDir || undefined,
     env: { ...process.env, COMET_EXECUTABLE: settings.executable || undefined, COMET_USER_DATA_DIR: settings.userDataDir || undefined } });
   return report.startup;

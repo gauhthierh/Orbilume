@@ -79,3 +79,29 @@ test('catalog read retries never replay an authentication rejected by HTTP 429',
   },{wait:async()=>{waits++;}}),e=>e.code==='AUTH_RATE_LIMITED');
   assert.equal(reads,1);assert.equal(waits,0);
 });
+
+test('7Speaking asks for manual SSO or the assigned Ynov identifier without submitting a password', async () => {
+  let submissions = 0;
+  let fills = 0;
+  await assert.rejects(ensureAuthenticated({ url: () => 'https://user.7speaking.com/login' }, 'seven', {
+    credentials,
+    read: async () => ({ ...form, sso: { selector: 'a', index: 0 } }),
+    fill: async () => { fills++; },
+    click: async () => { submissions++; }
+  }), error => error.code === 'AUTH_SEVEN_SSO_REQUIRED' && error.message.includes('ynov_XX1234'));
+  assert.equal(submissions, 0);
+  assert.equal(fills, 0);
+});
+
+test('7Speaking accepts the assigned Ynov identifier beside the optional SSO link', async () => {
+  const values = [];
+  let connected = false;
+  await ensureAuthenticated({ url: () => 'https://user.7speaking.com/login' }, 'seven', {
+    credentials: { ...credentials, username:'ynov_AB1234' },
+    wait: async () => {},
+    read: async () => connected ? {kind:'authenticated'} : {...form, sso:{selector:'a',index:0}},
+    fill: async (_, value) => values.push(value),
+    click: async target => { assert.equal(target.selector, 'button'); connected = true; }
+  });
+  assert.deepEqual(values, ['ynov_AB1234', credentials.password]);
+});

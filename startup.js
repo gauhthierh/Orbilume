@@ -134,6 +134,7 @@ async function ensureCometRunning(report, options = {}) {
   let child;
   if (!state.running) {
     const args = buildCometArguments(cdpUrl, userDataDir, options.startUrl);
+    if (options.background && process.platform === 'win32') args.unshift('--start-minimized');
     const executable = options.executable ? cometExecutablePath(options.executable, platform) : findCometExecutable({ platform, env });
     report.startup.executable = executable;
     progress('Ouverture de Comet et activation de la connexion locale…');
@@ -308,7 +309,6 @@ async function selectCourseFromEvents(page, report, { choose = askCourseSelectio
   try {
     courses = await withReadOnlyRetry(page, async () => {
       await checkpoint();
-      await page.bringToFront();
       if (new URL(page.url()).pathname !== '/home/events') {
         if (page.url() !== DASHBOARD_URL) {
           console.error('Ouverture du tableau de bord YQuest…');

@@ -13,7 +13,7 @@ function validateSettings(input) {
   }
   value.cdpUrl = normalizeCDPUrl(value.cdpUrl);
   if (!['auto', 'manual'].includes(input.assistantMode ?? 'auto')) throw new Error('Mode Assistant invalide.');
-  if (!['resume', 'choose', 'all'].includes(input.startMode ?? 'resume')) throw new Error('Mode de démarrage invalide.');
+  if (!['resume', 'choose', 'all', 'afk'].includes(input.startMode ?? 'resume')) throw new Error('Mode de démarrage invalide.');
   value.assistantMode = input.assistantMode ?? 'auto';
   value.startMode = input.startMode ?? 'resume';
   value.maxUnits = input.maxUnits ?? 1;

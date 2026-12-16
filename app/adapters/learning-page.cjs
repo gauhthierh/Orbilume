@@ -4,9 +4,10 @@ const { pointerClick } = require('./pointer-action.cjs');
 // Executed in the page, without timers, prototype patches or React writes.
 // DOM/React shapes were reviewed in the repositories listed in THIRD-PARTY.md.
 function readLearningPage({ provider, quiz = null, diagnostics = false, timedAssessment, assessmentInProgress }) {
+  const decoder = document.createElement('textarea');
   const norm = value => {
-    const decoder=document.createElement('textarea');
-    decoder.innerHTML=String(value || '').replace(/<[^>]*>/g, '');
+    const source = String(value || '');
+    decoder.innerHTML = source.replace(/<[^>]*>/g, '');
     return decoder.value.replace(/[’‘`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
   };
   const visible = el => !!el.getClientRects().length && !el.closest('[hidden],[aria-hidden="true"],[inert]') &&
@@ -413,16 +414,18 @@ function readLearningPage({ provider, quiz = null, diagnostics = false, timedAss
   if (/ce courriel professionnel va être envoyé/i.test(body)) {
     const selector = 'span[data-testid="span"][tabindex="0"]';
     const spans = items(selector);
-    const exercise = activeEvaluation([...spans, ...roots], 'click_on_email');
+    const controls = items(buttons);
+    const exercise = activeEvaluation([...spans, ...controls, ...roots], 'click_on_email');
     if (!exercise?.emailContent) return result('waiting', 'email-loading', {message:'Attente des données du courriel affiché.'});
     const key = 'email:' + exercise.id;
     if (exercise.hasMistake === false) {
-      const send = items('button').filter(({el}) => /^envoyer \(il n'y a pas de faute\)$/.test(norm(el.innerText)));
+      const candidates = controls.filter(({el}) => /^envoyer \(il n'y a pas de faute\)$/.test(norm(el.innerText)));
+      const send = candidates.filter(item => !candidates.some(other => other !== item && item.el.contains(other.el)));
       if (send.length === 1) {
         if (send[0].el.matches(':disabled,[aria-disabled="true"]')) {
           return result('waiting', key, {message:'Attente du bouton Envoyer ou du bilan du courriel.'});
         }
-        return result('answer', key, {actions:[{type:'click',...target('button',send[0])}]});
+        return result('answer', key, {actions:[{type:'click',...target(buttons,send[0]),emailTarget:'send'}]});
       }
     } else if (exercise.hasMistake === true) {
       const labels = {from:'de', to:'à', cc:'cc', cci:'cci', object:'objet', attachment:'pj'};
@@ -436,10 +439,16 @@ function readLearningPage({ provider, quiz = null, diagnostics = false, timedAss
             const text = norm(el.innerText);
             if (marked ? text !== marked : !label || !/^_+$/.test(text)) return false;
             if (!label) return Boolean(marked);
-            const row = el.parentElement?.closest(selector);
-            return Boolean(row && norm(row.innerText).startsWith(label + ' :'));
+            let row = el.parentElement;
+            for (let depth = 0; row && depth < 6; depth++, row = row.parentElement) {
+              const rendered = norm(row.innerText);
+              if (!rendered.startsWith(label + ' :')) continue;
+              const headerFields = (row.innerText || '').split(/\n/).filter(line => /^(?:de|à|cc|cci|objet|pj)\s*:/i.test(line.trim()));
+              return headerFields.length === 1;
+            }
+            return false;
           });
-          if (matches.length === 1) return result('answer', key, {actions:[{type:'click',...target(selector,matches[0])}]});
+          if (matches.length === 1) return result('answer', key, {actions:[{type:'click',...target(selector,matches[0]),emailTarget:field}]});
         }
       }
     }
@@ -464,35 +473,83 @@ function readLearningPage({ provider, quiz = null, diagnostics = false, timedAss
     while (fiber && !seen.has(fiber) && seen.size < 80) {
       seen.add(fiber);
       const current = fiber.memoizedProps?.exercise;
-      if (current?.type && Array.isArray(current.sentence)) currentExercises.set(exerciseKey(current), current);
+      if (current?.type && (Array.isArray(current.sentence) || Array.isArray(current.columns))) currentExercises.set(exerciseKey(current), current);
       scan(fiber.memoizedState);
       scan(fiber.memoizedProps);
       fiber = fiber.return;
     }
   }
   if (/cliquer\s*\/\s*déposer/i.test(body)) {
-    const zones = items('.r-vacyoi').sort((a,b) => a.el.getBoundingClientRect().left-b.el.getBoundingClientRect().left);
-    const selector = '[data-testid="html"], div[tabindex="0"]';
-    const cards = items(selector).filter(x => !x.el.querySelector('svg') && norm(x.el.innerText).length < 200 && !x.el.closest('.r-vacyoi'));
-    const matches = [...exercises.values()].filter(ex => ex.type === 'drag_and_drop' && ex.columns?.length === zones.length &&
-      ex.columns.every((col,index) => norm(zones[index].el.innerText).includes(norm(col.instruction))) &&
-      ex.columns.some(col => col.words?.some(word => cards.some(c => norm(c.el.innerText) === norm(word)) || zones.some(z=>norm(z.el.innerText).includes(norm(word))))));
-    if (matches.length !== 1) return result('waiting', 'tableau-data');
-    const ex = matches[0];
-    // Match column headings explicitly; position alone is insufficient.
-    for (let column=0; column<ex.columns.length; column++) {
-      const col = ex.columns[column];
-      if (!norm(zones[column].el.innerText).includes(norm(col.instruction))) return result('unsupported', 'tableau-columns', {message:'Colonnes Voltaire non identifiées sans ambiguïté.'});
-      for (const word of col.words || []) {
-        const card = cards.filter(c => norm(c.el.innerText) === norm(word));
-        if (card.length === 1) return result('action', 'tableau:' + ex.id + ':' + norm(word), {actions:[
-          {type:'click',...target(selector,card[0])}, {type:'click',...target('.r-vacyoi',zones[column])}
-        ]});
+    const zoneSelector = 'div,section,header,label,h2,h3,h4,[role="group"],[data-testid]';
+    const cardSelector = '[data-testid="html"], div[tabindex="0"], button, [role="button"], [draggable="true"]';
+    const zoneItems = items(zoneSelector);
+    const cardItems = items(cardSelector);
+    const labels = list => {
+      const map = new Map();
+      for (const item of list) {
+        const label = norm(item.el.innerText);
+        if (!label || label.length > 200) continue;
+        if (!map.has(label)) map.set(label, []);
+        map.get(label).push(item);
       }
+      return map;
+    };
+    const zoneLabels = labels(zoneItems);
+    const cardLabels = labels(cardItems);
+    const leafMatches = (map, label) => {
+      const exact = map.get(label) || [];
+      return exact.filter(item => !exact.some(other => other !== item && item.el.contains(other.el)));
+    };
+    const tokens = (zone, label) => leafMatches(cardLabels, label).filter(({el}) => zone.el.contains(el));
+    const findZone = heading => {
+      const explicit = zoneItems.filter(({el}) => el.matches('.r-vacyoi,[data-dropzone],[data-droppable-id]'));
+      const headings = leafMatches(zoneLabels, heading);
+      const labelled = explicit.filter(({el}) => norm(el.getAttribute('aria-label')) === heading ||
+         norm([...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join(' ')) === heading ||
+         headings.some(item => el.contains(item.el)));
+      if (labelled.length) return labelled.length === 1 ? labelled[0] : null;
+      const adjacent = explicit.filter(({el}) => headings.some(item => el.previousElementSibling?.contains(item.el)));
+      if (adjacent.length === 1) return adjacent[0];
+      const candidates = new Set();
+      for (const {el} of leafMatches(zoneLabels, heading)) {
+        for (let title = el; title && norm(title.innerText) === heading; title = title.parentElement) {
+          const sibling = title.nextElementSibling;
+          if (!sibling || !visible(sibling)) continue;
+          const rect = sibling.getBoundingClientRect();
+          const titleRect = title.getBoundingClientRect();
+          if (rect.height >= 48 && rect.width >= 64 && rect.top >= titleRect.bottom - 4 &&
+              rect.left <= titleRect.right && rect.right >= titleRect.left) candidates.add(sibling);
+        }
+      }
+      return candidates.size === 1 ? zoneItems.find(item => candidates.has(item.el)) : null;
+    };
+    const layouts = [...exercises.values()].flatMap(ex => {
+      if (ex.type !== 'drag_and_drop' || !Array.isArray(ex.columns) || ex.columns.length < 2) return [];
+      const zones = ex.columns.map(col => findZone(norm(col.instruction)));
+      if (zones.some(zone => !zone) || new Set(zones).size !== zones.length) return [];
+      const expected = ex.columns.flatMap((col, column) => (col.words || []).map(word => ({ word: norm(word), column })));
+      if (!expected.length || new Set(expected.map(item => item.word)).size !== expected.length) return [];
+      if (expected.some(({word}) => leafMatches(cardLabels, word).length !== 1)) return [];
+      return [{ex, zones, expected}];
+    });
+    const active = layouts.filter(({ex}) => currentExercises.has(exerciseKey(ex)));
+    const candidates = active.length ? active : layouts;
+    if (candidates.length !== 1) return result('waiting', 'tableau-data', { message: 'Tableau Voltaire non reconnu sans ambiguïté. Vérifiez les cartes et leurs colonnes dans Comet.' });
+    const {ex, zones, expected} = candidates[0];
+    const key = 'tableau:' + exerciseKey(ex);
+    for (const {word, column} of expected) {
+      const placed = zones.findIndex(zone => tokens(zone, word).length);
+      if (placed === column) continue;
+      if (placed !== -1) return result('unsupported', key, { message: 'Une carte se trouve dans une autre colonne. Corrigez sa position dans Comet avant de reprendre.' });
+      const [card] = leafMatches(cardLabels, word);
+      return result('action', key + ':' + word, {actions:[
+        {type:'click',...target(cardSelector,card)}, {type:'click',...target(zoneSelector,zones[column]), tableauColumn: norm(ex.columns[column].instruction)}
+      ]});
     }
     const validate = button(/^valider$/i);
-    if (validate) return result('answer','tableau:'+ex.id+':validate',{actions:[{type:'click',...target(buttons,validate)}]});
-    return result('waiting','tableau-validation');
+    if (validate) return result('answer',key+':validate',{actions:[{type:'click',...target(buttons,validate)}]});
+    return result('waiting',key+':validation');
+
   }
   const leafRoots = roots.filter(item => !roots.some(other => other !== item && item.el.contains(other.el)));
   const words = leafRoots.filter(({el}) => {
@@ -583,7 +640,7 @@ function isUnsentLearningAction(error) {
   return ['TARGET_NOT_REACHABLE', 'LEARNING_TARGET_CHANGED'].includes(error?.code);
 }
 
-async function applyLearningAction(page, action, { checkpoint = async () => {}, requireVisibleTab = false } = {}) {
+async function applyLearningAction(page, action, { checkpoint = async () => {}, requireVisibleTab = false, activateInBackground = false } = {}) {
   const timeout = 5000;
   const locator = page.locator(action.selector).nth(action.index);
   let control;
@@ -613,6 +670,13 @@ async function applyLearningAction(page, action, { checkpoint = async () => {}, 
           return;
         }
         if (changed) return 'Cible modifiée avant le clic.';
+        if (expected.tableauColumn) {
+          const label = value => String(value || '').replace(/[’‘`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+          const ownText = [...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join(' ');
+          const labels = [el.getAttribute('aria-label'), ownText, el.previousElementSibling?.innerText,
+            ...Array.from(el.children, child => child.innerText)];
+          if (!labels.some(text => label(text) === expected.tableauColumn)) return 'La colonne du tableau a changé.';
+        }
         if (expected.selectionId != null) {
           const checked = el.matches('input[type="checkbox"]') ? String(el.checked)
             : el.getAttribute('aria-checked') ?? el.getAttribute('aria-pressed');
@@ -644,7 +708,7 @@ async function applyLearningAction(page, action, { checkpoint = async () => {}, 
     await control.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }));
     // The background tab can throttle the animation frames used by
     // ElementHandle.click(). Verify the hit target and issue one mouse click.
-    await pointerClick(page, control, { timeout, steps: 1, checkpoint, verify, alreadyScrolled: true, alternativePoints: true });
+    await pointerClick(page, control, { timeout, steps: 1, checkpoint, verify, alreadyScrolled: true, alternativePoints: true, activateInBackground });
   } finally {
     await control.dispose().catch(() => {});
   }

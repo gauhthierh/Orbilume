@@ -50,7 +50,9 @@ async function start({ adapterId, settings, deadlineAt }) {
       if(account.password)activeSecrets.push(account.password);
     }
     send({ type: 'status', status: 'running' });
-    const report = await getAdapter(adapterId).run({
+    const run = settings.startMode === 'afk' ? context => require('./afk.cjs').runAfk(adapterId, context)
+      : getAdapter(adapterId).run;
+    const report = await run({
       chooseCourse: settings.startMode === 'choose', choose,
       maxUnits: settings.durationMinutes || settings.maxUnits === 0 ? Infinity : settings.maxUnits,
       singleStep: !settings.durationMinutes && settings.maxUnits === 1,

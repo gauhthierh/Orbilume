@@ -14,7 +14,7 @@ Les installateurs incluent Electron et Node.js. Vous pouvez télécharger les ve
 
 ### Première installation sous Windows
 
-1. Double-cliquez sur `Orbilume-Setup-0.9.4-x64.exe` et choisissez le dossier d’installation. L’installateur crée le raccourci **Orbilume**. Electron, Node.js et les bibliothèques nécessaires au fonctionnement d’Orbilume sont déjà inclus.
+1. Double-cliquez sur `Orbilume-Setup-0.9.5-x64.exe` et choisissez le dossier d’installation. L’installateur crée le raccourci **Orbilume**. Electron, Node.js et les bibliothèques nécessaires au fonctionnement d’Orbilume sont déjà inclus.
 2. Si Comet est absent des dossiers d’installation habituels, l’installateur lance automatiquement son téléchargement et son installation via WinGet. Cette étape demande une connexion Internet. Suivez les éventuelles demandes du programme d’installation de Perplexity. Si WinGet est indisponible ou échoue, l’installateur propose d’ouvrir la [page officielle de Comet](https://www.perplexity.ai/comet). La démonstration reste accessible après l’installation d’Orbilume.
 3. Lancez **Orbilume**, ouvrez **Intégrations** et essayez **Terrain d’essai**. Pour une session réelle, choisissez votre intégration et connectez le compte correspondant dans Comet. Les vérifications supplémentaires du site, comme un CAPTCHA ou une double authentification, se terminent dans le navigateur.
 
@@ -26,7 +26,15 @@ Sous Windows, Orbilume vérifie le canal au démarrage puis toutes les cinq minu
 
 - Pour installer localement, prenez le `.exe` dans **Release-Windows**. Les deux autres fichiers du dossier, `latest.yml` et la `.blockmap`, servent au canal de mise à jour.
 - Pour publier, travaillez à la racine du checkout GitHub, où se trouvent `package.json` et `.github`. Poussez la version sur `main` pour déclencher les vérifications et la construction. Téléversez les fichiers de **Release-Windows** dans la release GitHub correspondante, ou activez la publication automatique du workflow. Les fichiers de **Release-Windows** appartiennent aux **Releases** GitHub.
-- Le canal public fonctionne sans compte ni jeton GitHub. Si votre installation était configurée pour le dépôt privé, installez une fois la version 0.9.4 manuellement pour passer au canal public.
+- Le canal public fonctionne sans compte ni jeton GitHub. Si votre installation était configurée pour le dépôt privé, installez une fois une version publique (à partir de 0.9.4) manuellement pour passer au canal public.
+
+### Mode AFK
+
+Choisissez un site, sélectionnez **AFK**, puis indiquez une durée en minutes ou en heures. Orbilume ouvre un onglet en arrière-plan et actualise l’accueil toutes les cinq minutes. Le mode s’arrête à l’échéance, à la fermeture de l’onglet ou si le site demande de se reconnecter. L’arrêt ferme l’onglet AFK. Ce mode ne lance aucun exercice.
+
+Pour 7Speaking avec un compte Ynov, terminez le SSO dans Comet avant de lancer la session. Si votre établissement vous a fourni un identifiant 7Speaking de type `ynov_XX1234`, vous pouvez l’utiliser dans **Comptes enregistrés**.
+
+Sur YQuest, si Comet affiche « Saisie automatique refusée », réalisez l’exercice manuellement. Pour préparer l’Assistant sans interruption pendant la session, ouvrez son panneau dans l’onglet YQuest avant de lancer Orbilume.
 
 ## Lancer depuis les sources
 

@@ -112,9 +112,21 @@ test('YQuest catalogue runs joined courses in its own tab and leaves the other i
     const personalUrls = [personal.url(), seven.url(), voltaire.url()];
     const filename = require.resolve('./script');
     const load = createRequire(filename);
+    const session = {
+      async send(command, options) {
+        assert.equal(command, 'Target.createTarget');
+        assert.equal(options.background, true);
+        assert.equal(options.focus, false);
+        const tab = await context.newPage();
+        await tab.goto(options.url);
+        return { targetId: 'fixture-tab' };
+      },
+      async detach() {}
+    };
+    const connection = { contexts: () => [context], close: async () => {}, newBrowserCDPSession: async () => session };
     const sandbox = vm.createContext({ module: { exports: {} }, __dirname, console, URL, setTimeout, clearTimeout,
       process: { env: {}, platform: process.platform },
-      require: name => name === 'playwright' ? {chromium:{connectOverCDP:async()=>({contexts:()=>[context], close:async()=>{}})}} :
+      require: name => name === 'playwright' ? {chromium:{connectOverCDP:async()=>connection}} :
         name === './startup' ? { ...load(name), ensureCometRunning: async () => {} } :
         name === 'node:fs' ? { writeFileSync() {}, mkdirSync() {} } : load(name)
     });

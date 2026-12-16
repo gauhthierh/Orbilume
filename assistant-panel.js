@@ -121,12 +121,13 @@ function openMacAssistant(title, { run = spawnSync, strategy = 'auto' } = {}) {
   });
   if (result.error || result.status !== 0) {
     const details = result.error?.message || result.stderr?.trim() || 'Aucune réponse de macOS.';
-    const permission = /-1743|-25211|\b1002\b|assistive|accessibility|not authorized|not allowed.*keystrokes/i.test(details);
+    const automation = /-1743|apple events|év[eé]nements apple/i.test(details);
+    const permission = automation || /-25211|\b1002\b|assistive|accessibility|not authorized|not allowed.*keystrokes/i.test(details);
     if (permission) {
       // Afficher le panneau officiel ; l'autorisation doit être accordée par
       // l'utilisateur, pas modifiée par le programme.
       try {
-        run('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'],
+        run('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_' + (automation ? 'Automation' : 'Accessibility')],
           { encoding: 'utf8', timeout: 5000, windowsHide: true });
       } catch { /* Conserver le diagnostic de permission même si Réglages ne s'ouvre pas. */ }
       throw Object.assign(new Error('macOS doit autoriser Comet Studio / Electron (ou Terminal en mode CLI) à contrôler Comet. ' +
@@ -176,13 +177,12 @@ async function readDockedSidebar(browser, page, diagnostics) {
 }
 
 async function ensureAssistantPanel(browser, page, report, {
-  platform = process.platform, mode = process.env.COMET_ASSISTANT_MODE || 'auto',
+  allowFocus = true, platform = process.platform, mode = process.env.COMET_ASSISTANT_MODE || 'auto',
   open = platform === 'darwin' ? openMacAssistant : openNativeAssistant, readLayout = readDockedSidebar,
   fallback = platform === 'darwin' ? title => openMacAssistant(title, { strategy: 'shortcut' }) : null,
   wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now
 } = {}) {
   report.assistantPanel = { success: false, open: false, clicked: false, platform, mode, attempts: [] };
-  await page.bringToFront();
   const diagnostics = {};
   let layout = await readLayout(browser, page, diagnostics);
   let clicked = false;
@@ -206,7 +206,8 @@ async function ensureAssistantPanel(browser, page, report, {
     }
   };
   if (!layout) {
-    if (mode !== 'manual' && (['win32', 'darwin'].includes(platform) || open !== openNativeAssistant)) {
+    if (allowFocus && mode !== 'manual' && (['win32', 'darwin'].includes(platform) || open !== openNativeAssistant)) {
+      await page.bringToFront();
       console.error('Ouverture automatique du panneau Assistant' + (platform === 'darwin' ? ' sur macOS' : '') + '…');
       await tryOpen(open);
       // Une seule méthode de secours, après vérification : ne pas retaper un
@@ -227,8 +228,8 @@ async function ensureAssistantPanel(browser, page, report, {
     await waitForPanel(15000);
   }
   if (!layout) {
-    const error = Object.assign(new Error(mode === 'manual'
-      ? 'Le mode Manuel est sélectionné et le panneau Assistant est fermé. Sélectionnez Automatique dans les réglages de Comet Studio. Aucune requête envoyée.'
+    const error = Object.assign(new Error(!allowFocus || mode === 'manual'
+      ? 'Ouvrez manuellement le panneau Assistant dans l’onglet YQuest de Comet, puis reprenez la session. Aucune requête envoyée.'
       : 'Comet n’a pas confirmé l’ouverture du panneau Assistant après la tentative automatique. Les méthodes et dimensions observées figurent dans assistantPanel du rapport. Aucune requête envoyée.'),
     { code: 'ASSISTANT_PANEL_NOT_OPEN' });
     Object.assign(report.assistantPanel, { error: error.message, errorCode: error.code, diagnostics });
